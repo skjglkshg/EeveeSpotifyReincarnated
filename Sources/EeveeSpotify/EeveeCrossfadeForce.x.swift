@@ -47,6 +47,7 @@ enum EeveeMusicVideo {
         EeveePropertyReplacement(name: "larger_npb_video_setting", scope: "ios-feature-nowplaying-settings", modification: .forceBool(true)),
         EeveePropertyReplacement(name: "npb_video_edge_to_edge", scope: "ios-feature-nowplayingbar", modification: .forceBool(true)),
         EeveePropertyReplacement(name: "video_in_miniplayer", scope: "ios-feature-nowplaying", modification: .forceBool(true)),
+        EeveePropertyReplacement(name: "is_npb_app_root_layout_migration_on_mobile_enabled", scope: "ios-adaptivelayout-experimentationmanager", modification: .forceBool(false)),
     ]
 }
 
