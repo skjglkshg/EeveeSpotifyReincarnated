@@ -43,7 +43,7 @@ enum EeveeMusicVideo {
         EeveePropertyReplacement(name: "enable_music_videos_toggle", scope: "ios-subscriptionmanagement-videosettingspage-impl", modification: .forceBool(true)),
         EeveePropertyReplacement(name: "floating_music_videos_unit_enabled", scope: "ios-feature-nowplaying", modification: .forceBool(true)),
         EeveePropertyReplacement(name: "kub_adap_on_npv_music_videos_enabled", scope: "ios-betamax-sdkintegration", modification: .forceBool(true)),
-       
+    ]
 }
 
 func activateEeveeCrossfadeForce() {
