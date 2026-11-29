@@ -138,7 +138,9 @@ enum GlassNowPlayingBar {
               let side = fittedArtworkSide(layout, in: card.bounds) else {
             return ArtworkFit(cached: live, held: true, scale: nil)
         }
-        let source = max(artwork.bounds.width, artwork.bounds.height)
+        // Music-video fix: fit landscape artwork (music videos) by height so
+        // the video fills the bar vertically instead of shrinking to a square slot.
+        let source = artwork.bounds.height
         let scale = min(1, side / source)
         let visualW = artwork.bounds.width * scale
         let visualH = artwork.bounds.height * scale
