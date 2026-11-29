@@ -112,21 +112,9 @@ enum GlassNowPlayingBar {
             artwork.layer.cornerRadius = artworkRadius(artwork)
             artwork.layer.cornerCurve = .continuous
             artwork.clipsToBounds = true
-            // Music videos can render into a non-square artwork view. Crop it to a
-            // centered square before rounding so the corner radius masks the video
-            // instead of stretching an ellipse over it (issue #193).
-            let side = min(artwork.bounds.width, artwork.bounds.height)
-            if side > 0, abs(artwork.bounds.width - artwork.bounds.height) > 1 {
-                let mask = CAShapeLayer()
-                let origin = CGPoint(x: (artwork.bounds.width - side) / 2,
-                                     y: (artwork.bounds.height - side) / 2)
-                let rect = CGRect(origin: origin, size: CGSize(width: side, height: side))
-                mask.path = UIBezierPath(roundedRect: rect,
-                                         cornerRadius: artworkRadius(artwork)).cgPath
-                artwork.layer.mask = mask
-            } else {
-                artwork.layer.mask = nil
-            }
+            // Music-video fix: do not crop non-square artwork (music videos)
+            // to a square; keep the video's own aspect ratio.
+            artwork.layer.mask = nil
         }
     }
 
