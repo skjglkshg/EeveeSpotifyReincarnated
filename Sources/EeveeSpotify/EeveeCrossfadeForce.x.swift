@@ -43,6 +43,10 @@ enum EeveeMusicVideo {
         EeveePropertyReplacement(name: "enable_music_videos_toggle", scope: "ios-subscriptionmanagement-videosettingspage-impl", modification: .forceBool(true)),
         EeveePropertyReplacement(name: "floating_music_videos_unit_enabled", scope: "ios-feature-nowplaying", modification: .forceBool(true)),
         EeveePropertyReplacement(name: "kub_adap_on_npv_music_videos_enabled", scope: "ios-betamax-sdkintegration", modification: .forceBool(true)),
+        EeveePropertyReplacement(name: "larger_npb_video_by_default", scope: "ios-feature-nowplaying-settings", modification: .forceBool(true)),
+        EeveePropertyReplacement(name: "larger_npb_video_setting", scope: "ios-feature-nowplaying-settings", modification: .forceBool(true)),
+        EeveePropertyReplacement(name: "npb_video_edge_to_edge", scope: "ios-feature-nowplayingbar", modification: .forceBool(true)),
+        EeveePropertyReplacement(name: "video_in_miniplayer", scope: "ios-feature-nowplaying", modification: .forceBool(true)),
     ]
 }
 
