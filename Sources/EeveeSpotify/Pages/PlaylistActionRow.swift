@@ -483,13 +483,16 @@ final class PlaylistActionRow: UIView {
         var shuffleConfig = shuffleButton.configuration
         shuffleConfig?.baseForegroundColor = shuffled ? Theme.accent : .white
         if let icon = shuffle?.eeveeFirst(UIImageView.self, where: { $0.image != nil && $0.bounds.width >= 16 })?.image {
-            shuffleConfig?.image = icon.withRenderingMode(.alwaysTemplate)
+            // A configuration recolors symbol images with its own tint and the
+            // glass button kept them white, so a shuffled icon is pre-tinted
+            // into a plain bitmap the configuration leaves alone (as savedImage).
+            shuffleConfig?.image = shuffled
+                ? icon.withTintColor(Theme.accent, renderingMode: .alwaysOriginal)
+                : icon.withRenderingMode(.alwaysTemplate)
         }
         shuffleDot.isHidden = !shuffled
         shuffleDot.backgroundColor = Theme.accent
         if shuffleButton.configuration != shuffleConfig { shuffleButton.configuration = shuffleConfig }
-        let shuffleTint = shuffled ? Theme.accent : UIColor.white
-        if shuffleButton.tintColor != shuffleTint { shuffleButton.tintColor = shuffleTint }
     }
 }
 
