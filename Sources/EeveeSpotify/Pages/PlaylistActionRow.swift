@@ -401,13 +401,6 @@ final class PlaylistActionRow: UIView {
         return false
     }
 
-    // Spotify's active-state green: a saturated green that white/gray tints never match.
-    private static func isAccentGreen(_ color: UIColor) -> Bool {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return false }
-        return g > 0.5 && g > r + 0.1 && g > b + 0.1
-    }
-
     // Fallback when Spotify's collection state is not available: what the original control exposes.
     // The wording of its accessibility label differs between Spotify versions, so the label is only
     // one of several signals.
@@ -483,11 +476,10 @@ final class PlaylistActionRow: UIView {
 
         // Spotify marks shuffle with a small dot under its icon and swaps the icon for smart shuffle.
         let dot = shuffle?.eeveeFirst(UIView.self) { $0.bounds.width <= 8 && $0.bounds.width > 0 && $0.backgroundColor != nil && !$0.isHidden }
-        // On Spotify 9.2 the native button instead dyes its icon green while
-        // shuffle is on; read that tint as the state signal.
-        let iconTint = shuffle?.eeveeFirst(UIImageView.self, where: { $0.image != nil && $0.bounds.width >= 16 })?.tintColor
-        let tinted = [iconTint, shuffle?.tintColor].compactMap { $0 }.contains { Self.isAccentGreen($0) }
-        let shuffled = (shuffle as? UIControl)?.isSelected == true || dot != nil || tinted
+                // The native button is an ElementKit view, not a UIControl, so its
+        // on-state surfaces as the accessibility .selected trait instead.
+        let shuffled = (shuffle as? UIControl)?.isSelected == true || dot != nil
+            || shuffle?.accessibilityTraits.contains(.selected) == true
         var shuffleConfig = shuffleButton.configuration
         shuffleConfig?.baseForegroundColor = shuffled ? Theme.accent : .white
         if let icon = shuffle?.eeveeFirst(UIImageView.self, where: { $0.image != nil && $0.bounds.width >= 16 })?.image {
@@ -496,6 +488,8 @@ final class PlaylistActionRow: UIView {
         shuffleDot.isHidden = !shuffled
         shuffleDot.backgroundColor = Theme.accent
         if shuffleButton.configuration != shuffleConfig { shuffleButton.configuration = shuffleConfig }
+        let shuffleTint = shuffled ? Theme.accent : UIColor.white
+        if shuffleButton.tintColor != shuffleTint { shuffleButton.tintColor = shuffleTint }
     }
 }
 
