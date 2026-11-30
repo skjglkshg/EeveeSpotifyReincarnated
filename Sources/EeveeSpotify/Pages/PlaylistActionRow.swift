@@ -483,7 +483,11 @@ final class PlaylistActionRow: UIView {
 
         // Spotify marks shuffle with a small dot under its icon and swaps the icon for smart shuffle.
         let dot = shuffle?.eeveeFirst(UIView.self) { $0.bounds.width <= 8 && $0.bounds.width > 0 && $0.backgroundColor != nil && !$0.isHidden }
-        let shuffled = (shuffle as? UIControl)?.isSelected == true || dot != nil
+        // On Spotify 9.2 the native button instead dyes its icon green while
+        // shuffle is on; read that tint as the state signal.
+        let iconTint = shuffle?.eeveeFirst(UIImageView.self, where: { $0.image != nil && $0.bounds.width >= 16 })?.tintColor
+        let tinted = [iconTint, shuffle?.tintColor].compactMap { $0 }.contains { Self.isAccentGreen($0) }
+        let shuffled = (shuffle as? UIControl)?.isSelected == true || dot != nil || tinted
         var shuffleConfig = shuffleButton.configuration
         shuffleConfig?.baseForegroundColor = shuffled ? Theme.accent : .white
         if let icon = shuffle?.eeveeFirst(UIImageView.self, where: { $0.image != nil && $0.bounds.width >= 16 })?.image {
