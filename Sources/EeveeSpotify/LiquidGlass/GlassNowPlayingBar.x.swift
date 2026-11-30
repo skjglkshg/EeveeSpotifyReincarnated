@@ -140,12 +140,15 @@ enum GlassNowPlayingBar {
         }
         // Music-video fix: fit landscape artwork (music videos) by height so
         // the video fills the bar vertically instead of shrinking to a square slot.
+        // Shrink landscape artwork slightly (0.94) and shift it 2pt left so its
+        // corners clear the capsule curve and the left margin matches the old bar.
         let source = artwork.bounds.height
-        let scale = min(1, side / source)
+        let isLandscape = artwork.bounds.width > artwork.bounds.height + 1
+        let scale = min(1, side / source) * (isLandscape ? 0.94 : 1)
         let visualW = artwork.bounds.width * scale
         let visualH = artwork.bounds.height * scale
         let target = CGRect(
-            x: layout.midX - visualW / 2, y: layout.midY - visualH / 2, width: visualW, height: visualH
+            x: layout.midX - visualW / 2 - (isLandscape ? 2 : 0), y: layout.midY - visualH / 2, width: visualW, height: visualH
         )
         // Scale is absolute, so "already applied" survives a repeat pass. A dropped scale fails this
         // even when the fitted rect (and the bounds) did not change.
