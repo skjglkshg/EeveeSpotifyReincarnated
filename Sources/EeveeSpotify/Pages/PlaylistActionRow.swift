@@ -9,6 +9,9 @@ final class PlaylistActionRow: UIView {
     weak var shuffle: UIView?
     weak var play: UIView?
     weak var add: UIView?
+    // True when the page is a playlist the user can edit (their own or a
+    // collaborative one); Spotify shows no add-to-library button there.
+    var ownPlaylist = false
     weak var share: UIView?
     weak var explore: UIView?
     private(set) weak var sourceRoot: UIView?
@@ -386,6 +389,25 @@ final class PlaylistActionRow: UIView {
         if wasHidden != artistDownloadButton.isHidden { setNeedsLayout() }
     }
 
+        // Whether Spotify itself keeps this control hidden in its hierarchy, up
+    // to the header root (Eevee's own vanish only zeroes alpha, so it never
+    // trips this check).
+    private func nativeHidden(_ view: UIView) -> Bool {
+        var current: UIView? = view
+        while let node = current, node !== sourceRoot {
+            if node.isHidden { return true }
+            current = node.superview
+        }
+        return false
+    }
+
+    // Spotify's active-state green: a saturated green that white/gray tints never match.
+    private static func isAccentGreen(_ color: UIColor) -> Bool {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return false }
+        return g > 0.5 && g > r + 0.1 && g > b + 0.1
+    }
+
     // Fallback when Spotify's collection state is not available: what the original control exposes.
     // The wording of its accessibility label differs between Spotify versions, so the label is only
     // one of several signals.
@@ -428,8 +450,9 @@ final class PlaylistActionRow: UIView {
     }
 
     func sync() {
-        if addButton.isHidden != (add == nil) {
-            addButton.isHidden = add == nil
+        let addHidden = add == nil || ownPlaylist || (add.map { nativeHidden($0) } ?? true)
+        if addButton.isHidden != addHidden {
+            addButton.isHidden = addHidden
             setNeedsLayout()
         }
         let followVisible = followControl != nil
