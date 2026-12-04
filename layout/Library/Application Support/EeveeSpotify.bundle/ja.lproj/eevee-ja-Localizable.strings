@@ -1,0 +1,687 @@
+/* MARK: Settings */
+
+patching = "パッチ";
+lyrics = "歌詞";
+customization = "カスタマイズ";
+experiments = "実験設定";
+
+common_issues_tip_title = "問題が発生していますか？";
+
+common_issues_tip_message = "曲を再生できないなどの問題が発生している場合は、こちらをご確認ください：";
+common_issues_tip_button = "一般的な問題";
+
+reset_data = "データをリセット";
+reset_data_description = "キャッシュデータを消去してEeveeSpotifyを再起動します。";
+
+checking_for_update = "アップデートを確認中...";
+update_available = "アップデートが可能";
+
+restart_is_required_description = "この設定の変更を適用するにはEeveeSpotifyの再起動が必要です。";
+
+// Patching
+
+do_not_patch_premium = "パッチを適用しない";
+patching_description = "EeveeSpotifyは、Spotifyがユーザーデータを読み込むリクエストを受け取って内容を確認し、必要なら書き換えて変更後の情報をSpotifyに送信します。
+ 
+プレミアムに加入している場合は、「パッチを適用しない」をオンにすることができます。この設定によって、データが変更されたり、プレミアムの機能が制限されたりすることはありません。
+
+%@";
+
+overwrite_configuration = "構成を上書き";
+overwrite_configuration_description = "アプリの見た目や操作感をプレミアムユーザー用のものに変更します。予期しない問題が発生する可能性があります。";
+
+// Lyrics
+
+do_not_replace_lyrics = "歌詞を置き換えない";
+lyrics_source = "歌詞の提供元";
+lyrics_source_description = "歌詞の提供元を選択できます。
+
+Genius：最高品質の歌詞を提供し、取り扱い曲数も豊富で歌詞の更新もすばやく行われますが、歌詞の同期はされません。
+
+LRCLIB：歌詞の同期はされますが、取り扱い曲数は少ないです。";
+lyrics_additional_info = "歌詞を読み込めないときは、「この曲の歌詞を読み込めませんでした」と表示されます。検索方法のしくみの問題でGeniusを使用している場合は誤った歌詞が表示される場合があります。";
+petitlyrics_description = "PetitLyrics：日本語の歌詞が豊富で、一部の海外の曲の歌詞も表示できます。歌詞の同期もされます。";
+
+genius_fallback = "Geniusを代わりに使用";
+genius_fallback_description = "%@に問題がある場合は、Geniusから歌詞を取得します。";
+
+show_fallback_reasons = "Geniusを使用した理由を表示";
+
+hide_lyrics_on_error = "エラー発生時に歌詞を非表示";
+hide_lyrics_on_error_description = "歌詞を読み込めなかったときは非表示にします。";
+
+romanized_lyrics = "ローマ字の歌詞";
+romanized_lyrics_description = "日本語、中国語、韓国語のローマ字の歌詞を表示します。";
+
+// UI
+
+lyrics_background_color_section = "歌詞のバックグラウンドカラー";
+lyrics_background_color_section_description = "「元の色で表示」をオンにすると、Spotifyで使われている色で表示されます。
+
+固定の色を設定することも、曲のカバー画像から抽出した色をもとに濃さを調整することもできます。これにより、暗い色をどれだけ明るくし、明るい色をどれだけ暗くするかを決められます。スライダーを右に動かすほど明るく表示されます。";
+
+display_original_colors = "元の色で表示";
+
+use_static_color = "固定の色を使用";
+static_color = "色";
+
+color_normalization_factor = "色の濃さ";
+dark_popups = "ポップアップをダークモードで表示";
+
+// Experiments
+
+show_instagram_destination = "Instagramで共有先を表示";
+show_instagram_destination_description = "常にInstagramで共有先を表示します。%@";
+
+livecontainer_sharing = "LiveContainerに共有";
+livecontainer_sharing_description = "選択した共有先が対応していない場合は、LiveContainerに共有してURLをコピーします。";
+
+/* MARK: Premium PopUps */
+
+have_premium_popup = "プレミアム会員のため、データを変更したり、プレミアムの機能が制限されたりすることはありません。";
+
+high_audio_quality_popup = "最高音質はサーバー側で管理されているため、利用できません。";
+playlist_downloading_popup = "プレイリストをダウンロードする機能はサーバー側で管理されているため、利用できません。ポッドキャストのエピソードや自分のローカルプレイリストはダウンロードできます。";
+download_local_playlist = "ローカルプレイリストをダウンロード";
+
+//
+
+could_not_share_popup = "選択した共有先やLiveContainerに共有できませんでした。URLをコピーしました。";
+
+/* MARK: Lyrics */
+
+fallback_attribute = "Geniusを使用中";
+romanized_attribute = "ローマ字";
+
+// Errors Titles
+
+no_such_song = "曲が見つかりません";
+decoding_error = "読み込みに失敗しました";
+no_current_track = "再生中の曲はありません";
+unknown_error = "不明なエラーが発生しました";
+
+// Instrumental Titles
+
+song_is_instrumental = "この曲は歌詞がありません";
+let_the_music_play = "音楽をお楽しみください";
+
+// liked songs title, should match official spotify loc
+
+liked_songs = "お気に入りの曲";
+
+contributors = "貢献者";
+
+lrclib_api = "サーバーアドレス";
+
+// Snapshot of your benefits, should match official spotify loc
+
+ad_free_music_listening = "広告ナシで音楽が聴ける";
+play_songs_in_any_order = "好きな曲順で再生";
+organize_listening_queue = "次に再生する楽曲のリストを整理できる";
+
+payment_notice = "EeveeSpotifyは、無料で一部のプレミアムの機能を使えるようにするパッチを適用します。";
+
+// Support the Project, links to Ko-fi in EeveeSettingsView
+support_the_project = "プロジェクトを支援";
+support_the_project_description = "ご支援によってこの tweak の更新が続き、Hysan が Elsa 用の勇気のポーションを買う助けになります。";
+
+// Settings overhaul: flags, Liquid Glass, player, features, Spicy Lyrics, debug logging
+flags = "フラグ";
+flags_search = "フラグを検索";
+flags_changed_only = "変更のみ";
+flags_auto = "自動";
+flags_on = "オン";
+flags_off = "オフ";
+flags_count = "%d個のフラグ · Spotify %@";
+flags_empty = "まだフラグがスキャンされていません。Spotifyを再起動し、数秒後にもう一度開いてください。";
+flags_restart = "再起動して適用";
+flags_reset = "すべての変更をリセット";
+flags_rescan = "フラグを再スキャン";
+liquid_glass = "Liquid Glass";
+liquid_glass_footer = "iOS 26のネイティブガラス。再起動して適用します。";
+liquid_glass_unsupported = "iOS 26が必要です。";
+glass_surfaces = "サーフェス";
+glass_spotify = "Spotifyのガラスバーとメニュー";
+glass_tab_bar = "タブバー";
+glass_now_playing_bar = "再生中バー";
+tab_bar = "タブバー";
+tab_bar_hide_labels = "ラベルを非表示";
+tab_bar_empty = "ガラスのタブバーでSpotifyを一度開くと、タブが一覧表示されます。";
+new_player_design = "新しいプレーヤーデザイン";
+new_player_design_footer = "Spotifyの未公開のシート型プレーヤー、スライダー、キュー。再起動して適用します。";
+restart_now = "今すぐ再起動";
+tab_bar_editor_hint = "タブをタップすると起動時にそのタブが開きます。長押ししてドラッグで並べ替え、上にドラッグで非表示。非表示のタブをタップすると元に戻ります。";
+settings_group_listening = "リスニング";
+settings_group_looks = "外観";
+settings_group_advanced = "詳細設定";
+patching_subtitle = "Premiumパッチ";
+lyrics_subtitle = "ソースと表示";
+sponsorblock_subtitle = "ポッドキャストのセグメントをスキップ";
+customization_subtitle = "歌詞の色とポップアップ";
+appIcon_subtitle = "ホーム画面アイコン";
+flags_subtitle = "Spotifyリモートフラグ";
+experiments_subtitle = "未完成の機能";
+miscellaneous_subtitle = "その他すべて";
+glass_style = "スタイル";
+spotify_flags = "Spotifyフラグ";
+npb_subtitle = "色合い、アートワーク、デバイスボタン、フラグ";
+npb_album_tint = "アルバムの色で着色";
+npb_round_artwork = "丸いアートワーク";
+npb_hide_connect = "デバイスボタンを非表示";
+npb_flag_two_lines = "曲情報を2行で表示";
+npb_flag_add_button = "保存ボタン";
+npb_flag_queue_badge = "キューバッジ";
+npb_flag_resize = "長押ししてドラッグでサイズ変更";
+npb_flag_video = "ミニプレーヤーのビデオ";
+npb_flag_cover_morph = "バーからカバーアートへのアニメーション";
+npb_flag_transitions = "ミニプレーヤーのトランジション";
+player = "プレーヤー";
+player_subtitle = "背景、ガラス歌詞、非表示項目、フラグ";
+player_backdrop = "アートワーク背景";
+player_backdrop_subtitle = "単色の代わりにぼかしたカバー";
+player_glass_lyrics = "ガラス歌詞";
+player_flag_canvas = "Canvas";
+player_flag_sheet = "シート型プレーヤー";
+player_flag_header = "再設計されたヘッダー";
+player_flag_slider = "新しい進行スライダー";
+player_flag_sticky = "タップで固定ヘッダーを展開";
+player_flag_queue_sheet = "シートとしてのキュー";
+player_flag_connect_sheet = "シートとしてのConnect";
+player_flag_queue_flip = "キューの反転トランジション";
+player_flag_play_next = "メニューの「次に再生」";
+glass_search = "検索";
+player_hide_buttons = "プレーヤーで非表示";
+player_hide_cards = "プレーヤー下のカードを非表示";
+player_part_lyricsPreview = "歌詞プレビュー";
+player_part_shuffle = "シャッフル";
+player_part_repeat = "リピート";
+player_part_addTo = "プレイリストに追加";
+player_part_queue = "キュー";
+player_part_share = "共有";
+player_part_connect = "デバイスに接続";
+player_part_lyricsCard = "歌詞";
+player_part_aboutArtist = "アーティストについて";
+player_part_relatedVideos = "関連動画";
+player_part_songDNA = "SongDNA";
+player_part_liveEvents = "ライブイベント";
+player_part_exploreArtist = "アーティストを探索";
+player_part_credits = "クレジット";
+player_part_merch = "グッズ";
+player_part_recommendations = "おすすめ";
+player_hide_parts = "項目を非表示";
+player_hide_none = "非表示なし";
+player_hide_count = "%d件非表示";
+player_part_allCards = "すべてのカード";
+player_part_releaseCountdown = "リリースまでのカウントダウン";
+reset_page = "リセット";
+reset_page_title = "このページを初期設定に戻しますか？";
+glass_home = "ホーム";
+rounded_artwork = "プレイリストのカバーを丸くする";
+glass_playlist = "プレイリストとアルバム";
+playlist_subtitle = "カバー、区切り線、ヘッダー項目";
+playlist_footer = "プレイリストを開いたりスクロールしたりすると適用されます。";
+playlist_full_cover = "全幅カバー";
+playlist_dividers = "曲の区切り線";
+playlist_hide_find = "検索バーを非表示";
+appearance = "外観";
+appearance_subtitle = "テーマ、ガラス、レイアウト";
+theme = "テーマ";
+theme_footer = "再起動して適用します。";
+amoled = "AMOLEDブラック";
+accent_color = "アクセントカラー";
+home = "ホーム";
+home_subtitle = "セクションを非表示";
+home_hide = "非表示";
+home_pills = "フィルターピル";
+home_shortcuts = "ショートカットグリッド";
+home_promos = "プロモーション";
+home_previews = "プレビュー";
+home_dj = "DJ";
+block_telemetry = "トラッキングをブロック";
+block_telemetry_footer = "Firebase、Facebook、Branchなどの分析SDKを停止します。再生は引き続き「最近」に反映されます。再起動して適用します。";
+troubleshooting = "トラブルシューティング";
+reset_section = "リセット";
+reset_section_footer = "どちらも完了後にアプリを終了します。";
+reset_data_subtitle = "キャッシュを消去";
+full_reset_subtitle = "すべて消去してサインアウト";
+playlist_play = "再生";
+playlist_pause = "一時停止";
+spotify_features = "Spotify機能";
+spotify_features_subtitle = "Spotifyに同梱されている隠しスイッチ";
+features_playback = "再生";
+features_trim_silence = "無音をトリム";
+features_library = "ライブラリ";
+features_recents = "最近";
+features_recents_sort = "最近の並べ替え";
+features_sort_playlists = "最近更新したプレイリスト順に並べ替え";
+features_sort_artists = "最近更新したアーティスト順に並べ替え";
+features_denser_rows = "行を密に表示";
+features_library_settings = "ライブラリ設定";
+features_library_pro = "Library Pro";
+features_shake_random = "シェイクでランダム再生";
+features_lockscreen = "ロック画面";
+features_lock_like = "いいねボタン";
+features_lock_podcast_skip = "ポッドキャストでスキップ";
+features_lock_chapters = "チャプタースキップ";
+features_lock_animated = "アニメーションアートワーク";
+features_sleep_timer = "スリープタイマー";
+features_sleep_fade = "フェードアウト";
+features_sleep_one_minute = "1分オプション";
+features_home = "ホーム";
+features_dj_button = "DJボタン";
+features_dj_badge = "DJベータバッジ";
+features_other = "その他";
+features_local_files = "「書類」内のローカルファイル";
+features_hide_jam = "Jamを非表示";
+features_hide_jam_footer = "Jamの入口を削除します。再起動して適用します。";
+block_rating_prompts = "評価リクエストをブロック";
+block_rating_prompts_footer = "App Storeのレビューポップアップを表示しません。再起動して適用します。";
+spicylyrics_key_invalid = "Spicy Lyrics APIキーが拒否されました";
+spicylyrics_api_key = "Spicy Lyrics APIキー";
+spicylyrics_api_key_description = "空欄にすると内蔵キーを使用します。";
+lyrics_made_by = "作成者";
+lyrics_uploaded_by = "アップロード者";
+player_gestures = "ジェスチャー";
+player_double_tap = "アートワークをダブルタップ";
+player_double_tap_off = "オフ";
+player_double_tap_seek = "10秒シーク";
+player_double_tap_skip = "曲をスキップ";
+player_zones = "ゾーン";
+player_zones_two = "左 · 右";
+player_zones_three = "左 · 中央 · 右";
+player_haptics = "コントロールの触覚フィードバック";
+player_haptics_subtitle = "ボタンとスクラブ";
+speed_pitch = "速度とピッチ";
+speed_pitch_speed = "速度";
+speed_pitch_pitch = "ピッチ";
+speed_pitch_semitones = "%@ 半音";
+speed_pitch_follows = "ピッチを速度に追従";
+speed_pitch_follows_value = "速度に追従";
+speed_pitch_unavailable = "利用できません";
+speed_pitch_reset_hint = "デフォルトにリセット";
+speed_pitch_type = "値を入力";
+speed_pitch_range = "%@ から %@ の間";
+speed_pitch_expanded = "展開";
+speed_pitch_collapsed = "折りたたみ";
+equalizer = "イコライザー";
+equalizer_custom = "カスタム";
+equalizer_preset = "プリセット";
+equalizer_bands = "バンド";
+equalizer_hz = "%@ Hz";
+equalizer_khz = "%@ kHz";
+equalizer_db = "%@ dB";
+equalizer_headroom = "ブーストは最大 %@ dB まで上がります。高くなりすぎたピークは制限されるので、音は歪みません。";
+equalizer_prevent_clipping = "クリッピング防止";
+equalizer_clipping = "最大 %@ dB のブーストを制限しないため、音量の大きい曲では歪むことがあります。";
+equalizer_clipping_warning_title = "クリッピング防止をオフにしますか？";
+equalizer_clipping_warning_message = "ブーストで高くなりすぎたピークが制限されなくなるため、音量の大きい曲では歪むことがあります。耳障りなだけでなく、耳やスピーカーにも負担がかかります。";
+equalizer_clipping_warning_confirm = "オフにする";
+equalizer_unavailable = "このバージョンの Spotify では利用できません。";
+equalizer_preset_flat = "フラット";
+equalizer_preset_bass = "低音";
+equalizer_preset_loudness = "ラウドネス";
+equalizer_preset_treble = "高音";
+equalizer_preset_vocal = "ボーカル";
+equalizer_preset_warm = "ウォーム";
+equalizer_preset_bright = "ブライト";
+equalizer_preset_rock = "ロック";
+equalizer_preset_electronic = "エレクトロニック";
+equalizer_preset_acoustic = "アコースティック";
+equalizer_preset_classical = "クラシック";
+equalizer_preset_podcast = "ポッドキャスト";
+equalizer_subtitle = "バンド、プリセット、ヘッドホン";
+equalizer_headphones = "ヘッドホン";
+equalizer_headphones_footer = "AutoEq を使ってヘッドホンの音を補正します。デバイスごとに個別に記憶され、イコライザーがオンの間だけ適用されます。スワイプで削除できます。";
+equalizer_no_correction = "補正なし";
+equalizer_your_presets = "自分のプリセット";
+equalizer_save_preset = "プリセットとして保存";
+equalizer_save_preset_message = "同じ名前のプリセットは上書きされます。";
+equalizer_preset_name = "名前";
+tab_liked_songs = "高く評価した曲";
+tab_downloads = "ダウンロード";
+tab_podcasts = "ポッドキャスト";
+tab_queue = "キュー";
+tab_custom = "カスタムタブ";
+tab_custom_footer = "タブバーから任意のSpotifyページを開けます。スワイプで削除。";
+tab_add = "タブを追加";
+tab_custom_uri = "カスタムURI";
+tab_custom_title = "タイトル";
+tab_invalid_uri = "SpotifyのリンクまたはURIではありません";
+artist = "アーティスト";
+artist_subtitle = "ヘッダー項目";
+artist_verified = "認証バッジ";
+artist_listeners = "月間リスナー";
+artist_tabs = "ミュージック / イベントタブ";
+playlist_part_description = "説明";
+playlist_part_creator = "作成者行";
+playlist_part_metadata = "再生時間行";
+playlist_part_pills = "キュレーションピル";
+home_gradient_footer = "変更はすぐに反映されます。";
+home_gradient_strength = "強さ";
+home_gradient_height = "高さ";
+home_gradient_subtle = "弱め";
+home_gradient_medium = "中";
+home_gradient_bold = "強め";
+home_gradient_short = "低";
+home_gradient_tall = "高";
+home_gradient_full = "全画面";
+home_gradient_fade = "フェード";
+home_gradient_fade_top = "早め";
+home_gradient_fade_mid = "中間";
+home_gradient_fade_low = "遅め";
+home_gradient_pages = "ページ";
+home_gradient_page_home = "ホーム";
+home_gradient_page_library = "ライブラリ";
+home_gradient_page_search = "検索";
+background_color = "背景色";
+state_on = "オン";
+state_off = "オフ";
+appearance_pages = "ページ";
+tab_bar_subtitle = "並び順、起動タブ、カスタムタブ";
+lyrics_written_by = "作詞：";
+lyrics_provided_by = "歌詞提供";
+karaoke_section = "カスタム歌詞ビュー";
+karaoke_section_footer = "逆方向にすると行が下から上へ流れ、アクティブな行が画面の下寄りになります。ぼかしの強さは、非アクティブな行のぼかし具合を調整します。";
+karaoke_alignment = "歌詞の配置";
+karaoke_alignment_leading = "左";
+karaoke_alignment_center = "中央";
+karaoke_alignment_trailing = "右";
+karaoke_reversed_direction = "逆方向";
+episode_header = "エピソード %@";
+home_gradient_style = "スタイル";
+home_gradient_style_gradient = "グラデーション";
+home_gradient_style_solid = "ソリッド";
+spicylyrics_description = "SpicyLyricsは単語ごとのカラオケ歌詞を提供します。デフォルトでは内蔵キーが使用されます。独自のキーを使いたい場合は、Spicy ESR templateにアクセスして「Sign in」を押してください。サインイン後、SpicyのToSに同意し、「Add ESR to my account」を押します。追加されたら、生成されたキーをコピーしてEevee歌詞セクションに貼り付け、Spicyに戻って「I have stored it」をクリックします。その後、アプリページに移動してください。";
+spicylyrics_template_link = "Spicy ESR template";
+karaoke_word_synced_button = "カスタム歌詞ビュー";
+no_debug_log_found = "デバッグログが見つかりません。デバッグログ記録オプションを有効にするとログの記録が始まります。";
+debug_section_footer = "ログ記録をオンにしてから、ログを書き出すか消去してください。";
+debug_logging = "デバッグログ記録";
+karaoke_enabled = "カスタム歌詞ビュー";
+karaoke_blur_intensity = "ぼかしの強さ";
+
+/* MARK: Added to match en.lproj */
+
+glass_lyrics_view = "カスタム歌詞ビュー";
+
+/* MARK: Not yet translated — English text shown until a translator updates these */
+
+sponsorblock = "SponsorBlock (BETA)";
+appIcon = "アプリアイコン";
+true_shuffle = "トゥルーシャッフル";
+true_shuffle_dec = "Spotify 無料プランのスマートシャッフルが、おすすめ曲をキューに混ぜるのを防ぎます。シャッフルはプレイリスト内に留まります。";
+miscellaneous = "その他";
+clean_share_links = "共有リンクをクリーンにする";
+clean_share_links_description = "共有リンクからトラッキング用パラメータを削除します。";
+developer_note = "開発者からのメモ";
+debug_title = "デバッグ";
+export_debug_log = "デバッグログを書き出す";
+clear_debug_log = "デバッグログを消去";
+debug_log_cleared = "デバッグログを消去しました。";
+debug_log_cleared_ok = "OK";
+no_debug_log_found_ok = "OK";
+resetButtonTitle = "完全リセット";
+resetSubtitle = "それぞれ独立して実行されます。";
+resetFooter = "強制的に再ログインさせます。Spotify のキーチェーン項目、サンドボックスのディレクトリ、App Group のコンテナを消去します。ほかのサイドロードアプリには影響しません。完了するとアプリが終了します。";
+eevee_inline_subtitle_text = "パッチ、歌詞、カスタマイズ、実験設定";
+appIconTitle = "アイコンを選択";
+appIconSubtitle = "初回は iOS の確認が表示されます。ホーム画面への反映に数秒かかることがあります。";
+iconSelected = "選択中";
+iconTapToApply = "タップして適用";
+prettifyIconNames = "アイコン名を整形";
+prettifyIconNamesDescription = "アンダースコア、ハイフン、キャメルケースをスペースに変換します";
+categoryOneFooter = "ポッドキャストのエピソードで、コミュニティがマークした区間をスキップします。";
+enableSponsorblock = "SponsorBlock を有効にする";
+showColoredOverlay = "プログレスバーに色付きオーバーレイを表示";
+showToast = "スキップ時にトーストを表示";
+skipToast = "スキップトーストの操作ボタン (投票 / 取り消し / 非表示)";
+respectManualSeek = "手動シークを尊重 (再スキップしない)";
+categoriesHeader = "カテゴリ";
+categoriesFooter = "オフ・表示・手動・自動。色の丸をタップすると色を変更できます。";
+sponsor_category = "スポンサー";
+selfpromo_category = "無報酬/自己宣伝";
+interaction_category = "高評価・登録のお願い";
+intro_category = "休憩/イントロ";
+outro_category = "アウトロ/クレジット";
+preview_category = "プレビュー/振り返り";
+hook_category = "フック/あいさつ";
+filler_category = "脱線/つなぎ";
+exclusive_access_category = "限定アクセス";
+action_disabled = "オフ";
+action_show = "表示";
+action_manual = "手動";
+action_auto = "自動";
+draftsTitle = "報告と下書き";
+errorNoPodcats = "現在再生中のポッドキャストはありません。";
+markSegment = "現在のエピソードの区間をマーク";
+advancedTitle = "詳細設定";
+howToUseTitle = "使い方";
+creditsTitle = "クレジット";
+creditsSubtitle = "区間データは SponsorBlock コミュニティ (sponsor.ajay.app) から提供されています。連携機能は Spot-SponsorBlock の Spot-SponsorBlock-Extension から移植しました。";
+linkButtonTitle = "GitHub の Spot-SponsorBlock-Extension";
+sponsorblock_reports_title = "SponsorBlock の報告";
+sponsorblockIDTitle = "あなたの SponsorBlock ID";
+sponsorblockIDFooter = "投稿や投票をあなたに紐付けるために使われます。パスワードと同様に扱い、他人に教えないでください。";
+user_id_copied = "ユーザー ID をコピーしました";
+copyButton = "コピー";
+regenerateButton = "再生成";
+draftsTitleSB = "下書き";
+draftsEmpty = "下書きはありません。ポッドキャストのプログレスバーを長押しすると、区間のマークを開始できます。";
+draftsEpisodeLoc = "エピソード %@";
+hidden_locally_header = "この端末で非表示 (%@)";
+hiddenFooter = "ここにある区間は、この端末では自動スキップされません。SponsorBlock サーバー上には残っています。";
+hiddenSegmentsEmpty = "非表示の区間はありません。";
+unhideButton = "再表示";
+popUpRegenerateTitle = "ユーザー ID を再生成しますか？";
+popUpRegenerateSubtitle = "これまでの投稿や投票は、あなたに紐付かなくなります。";
+popUpClearAllButton = "すべて消去";
+popUpClearAllTitle = "非表示の区間をすべて消去しますか？";
+popUpClearAllSubtitle = "カテゴリの設定に従って、再びスキップされるようになります。";
+readyButton = "準備完了";
+incompleteButton = "未完成";
+editSubmit = "編集 / 投稿";
+discardButton = "破棄";
+skipBehaviourTitle = "スキップの動作";
+autoSkipSubmissionsTitle = "自分の投稿を自動スキップ";
+logOnlyToggle = "ログのみ (実際にはシークしない)";
+serverHeader = "サーバー";
+urlText = "URL";
+tuningTitle = "調整";
+minSegmentDuration = "区間の最短長: %.1f秒";
+toastDuration = "トーストの表示時間: %.1f秒";
+trackLogSubtitle = "新しいトラックごとに、ポッドキャストのトラックのメタデータ (URI、isPodcast、isVideo など) をデバッグログに記録します。期待するポッドキャストを SponsorBlock が検出しないときだけ有効にしてください。";
+trackLogToggle = "診断用トラックログ";
+resetButtonTrackLog = "リセット…";
+resetTitle = "何をリセットしますか？";
+allResetSB = "すべて (上記すべて)";
+regenerateIDSB = "ユーザー ID を再生成";
+localSubmissionsSB = "この端末の自分の投稿 (%@)";
+votedRecordsSB = "投票履歴 (%@)";
+hiddenSegmentsSB = "非表示の区間 (%@)";
+draftsCountSB = "下書き (%@)";
+settingsResetSB = "設定 (トグル、カテゴリ、色)";
+playerGesturesTitle = "プレーヤーのジェスチャー";
+gesturesTitle1 = "プログレスバーを長押し";
+gesturesDeps1 = "区間の開始位置をマークします。区間の終了位置でもう一度長押しすると、終了位置を設定して投稿フォームが開きます。";
+gesturesTitle2 = "バー上の区間をタップ";
+gesturesDeps2 = "投票、カテゴリの変更、この端末のみでの非表示ができます。";
+submittingTitle = "投稿";
+submittingSectionTitle1 = "投稿フォーム";
+submittingSectionDeps1 = "スライダーと微調整ボタンで開始・終了位置を調整します。カテゴリを選んで投稿すると、sponsor.ajay.app に送信されます。";
+submittingSectionTitle2 = "この端末の自分の投稿";
+submittingSectionDeps2 = "この端末ではすぐに自動スキップされます。サーバーに公開されると投票できるようになります。「MINE」バッジが目印です。";
+skipToastTitle = "スキップトースト";
+skipToastSectionTitle1 = "取り消し";
+skipToastSectionDeps1 = "区間の開始位置まで戻ります。この区間は今回だけ再生されます。先へ進んでから戻ると、再びスキップされます。";
+skipToastSectionTitle2 = "高評価 / 低評価";
+skipToastSectionDeps2 = "👍 はサーバーに投票を記録します。👎 はメニューを開き、低評価、この端末での非表示、カテゴリの変更を選べます。";
+skipToastSectionTitle3 = "区間メニュー (全項目)";
+skipToastSectionDeps3 = "プログレスバー上の区間をタップしたときと同じ項目です。";
+managingSegmentsTitle = "区間の管理";
+managingSegmentsSectionTitle1 = "区間を管理…";
+managingSegmentsSectionDeps1 = "バーを長押しして「区間を管理」を選ぶと、現在のエピソードのすべての区間が一覧表示されます。投票、非表示、カテゴリの変更ができ、行をタップするとその位置へジャンプします。";
+managingSegmentsSectionTitle2 = "報告と下書き";
+managingSegmentsSectionDeps2 = "設定の「報告と下書き」に、作成中の下書き (未完成のマーク) と非表示にした区間があります。下書きは再起動後も残ります。";
+categoriesTitle = "カテゴリ";
+categoriesSectionTitle1 = "カテゴリごとの動作";
+categoriesSectionDeps1 = "オフ = 無視。表示 = バーへの描画のみ。手動 = スキップ前に確認。自動 = 何も表示せずスキップ。";
+spicylyrics_api_key_placeholder = "Spicy のクライアントキーを入力";
+lyrics_source_restart_popup = "新しい歌詞ソースをすべての画面で使うには、Spotify を再起動してください。再生済みの曲は、それまで以前の歌詞のままです。";
+restart_later = "あとで";
+
+
+// Pixie download manager
+"manage_downloads" = "ダウンロード管理";
+"manage_downloads_subtitle" = "Pixie のオフラインダウンロード";
+"unavailable_2" = "利用できません";
+"download_status" = "ダウンロード状況";
+"status" = "状態";
+"offline_checks" = "オフライン機能の確認";
+"unique_tracks_by_final_observed_state" = "曲ごとの最後に確認された状態です。診断ログの記録に基づくため、ライブラリ全体の状態とは異なります。";
+"diagnostics_are_off_these_are_retained" = "診断ログはオフです。過去の記録のため、現在の状態と異なる場合があります。最新のダウンロード状況を記録するには診断ログをオンにしてください。";
+"native_source_spotify_s_in_process" = "Spotify アプリ内のオフライン機能から取得した情報です。最新の情報を確認するには、下の項目から上限とライセンスを更新してください。";
+"refresh_quotas_and_licenses" = "上限とライセンスを更新";
+"checking_spotify" = "Spotify に確認中…";
+"read_current_native_quotas_and_device" = "現在の上限と端末ライセンスの状態を確認";
+"check_current_track" = "再生中の曲を確認";
+"read_this_track_s_native_offline" = "この曲のオフライン状態を確認";
+"downloaded_2" = "ダウンロード済み";
+"downloading_4" = "ダウンロード中";
+"waiting" = "待機中";
+"paused" = "一時停止中";
+"errors" = "エラー";
+"limit_reached" = "上限に達しました";
+"not_downloaded" = "未ダウンロード";
+"expired" = "期限切れ";
+"native_check" = "Spotify アプリ内での確認";
+"free_device_slots_2" = "登録可能な残り端末数";
+"offline_playback_2" = "オフライン再生";
+"local_track_quota" = "この端末の曲数上限";
+"local_device_read" = "この端末の情報取得";
+"stale" = "古い情報";
+"recent_snapshot" = "最近取得した情報";
+"allowed_2" = "許可されています";
+"not_allowed" = "許可されていません";
+"quota_and_license_check" = "上限とライセンスの確認";
+"ok" = "OK";
+"offline_devices" = "オフライン再生端末";
+"current_2" = "%@（この端末）";
+"spotify_device" = "Spotify 端末";
+"current_device" = "この端末";
+"devices" = "端末";
+"source_checks" = "取得元の確認";
+"refreshing_native_and_direct_sources" = "Spotify アプリ内と直接照会の結果を更新中…";
+"this_snapshot_is_stale_refresh_before" = "情報が古くなっています。登録を変更する前に更新してください。";
+"native_and_direct_source_states_agree" = "Spotify アプリ内と直接照会の結果が一致しています。変更は1回だけ送信し、再取得して確認します。";
+"only_devices_with_offline_access_enabled" = "オフライン再生を有効にした端末だけが表示されます。左にスワイプすると無効にできます。その端末で保存済みの曲をオフライン再生できなくなる場合があります。";
+"play_one_track_online_on_this" = "認証情報や端末情報を取得できない場合は、この端末で1曲オンライン再生してから更新してください。";
+"native_source" = "Spotify アプリ内の情報";
+"direct_source" = "直接照会した情報";
+"free_maximum_slots" = "残り枠 / 最大枠（%@）";
+"offline_enabled_on_this_device" = "この端末のオフライン再生は有効です";
+"enable_offline_on_this_device" = "この端末のオフライン再生を有効にする";
+"checking" = "確認中…";
+"offline_enabled" = "オフライン再生は有効";
+"uses_one_available_slot" = "空き枠を1つ使用します";
+"refresh_to_confirm_the_current_registration" = "更新して現在の登録状況を確認";
+"device_list_unavailable" = "端末一覧を取得できません";
+"no_offline_enabled_devices" = "オフライン再生を有効にした端末はありません";
+"loading_2" = "読み込み中…";
+"refresh_to_read_the_current_list" = "更新して最新の一覧を取得";
+"no_active_offline_registrations_in_this" = "取得した情報に有効なオフライン登録はありません";
+"not_registered_not_listed" = "未登録（一覧にありません）";
+"offline_disabled" = "オフライン再生は無効";
+"device" = "%@ · 端末 %@";
+"cache" = "%@ · キャッシュ %@";
+"current" = "（この端末）";
+"enable_not_confirmed" = "有効になったことを確認できませんでした";
+"offline_registration_confirmed" = "オフライン端末の登録を確認しました";
+"spotify_confirms_offline_access_for_this" = "Spotify がこの端末のオフラインアクセスを確認しました。音声の再生は未確認です。";
+"disable_offline_access_2" = "オフライン再生を無効にしますか？";
+"device_cache_cached_tracks_on_this" = "%@ · 端末 %@ · キャッシュ %@\n\nこの端末で保存済みの曲をオフライン再生できなくなる場合があります。操作後に登録状況と空き枠を確認します。";
+"cancel" = "キャンセル";
+"disable_offline_access" = "オフライン再生を無効にする";
+"disable_not_confirmed" = "無効になったことを確認できませんでした";
+"offline_access_disabled" = "オフライン再生を無効にしました";
+"free_device_slots" = "端末の空き枠：%@ / %@。";
+"remove" = "削除";
+"lyrics_2" = "歌詞";
+"updating_lyrics" = "歌詞を更新中 · %lu / %lu";
+"downloading_lyrics" = "歌詞をダウンロード中 · %lu / %lu";
+"checking_downloads" = "ダウンロード済みの曲を確認中 · %lu / %lu";
+"preparing_lyrics_download" = "歌詞のダウンロードを準備中…";
+"saved_already_saved_failed_not_found" = "保存済み %@ · 保存済みのためスキップ %@ · 失敗 %@ · 見つからず %@";
+"saved_lyrics" = "保存した歌詞";
+"deleting_lyrics_keeps_your_music_removing" = "歌詞だけを削除しても曲は残ります。ダウンロード済みの曲を削除すると、その曲の歌詞も削除されます。";
+"source_save_lyrics_alongside_music_turning" = "取得元：%@。曲と一緒に歌詞を保存します。オフにしても保存済みの歌詞は残ります。カラオケは専用のスイッチで切り替えます。再生中の曲を優先し、同じサイトへのリクエストは0.5秒以上空けて1曲ずつ処理します。";
+"lyrics_for_song" = "%lu 曲分の歌詞";
+"lyrics_for_songs" = "%lu 曲分の歌詞";
+"lyrics_from_genius" = "Genius から取得：%lu";
+"delete_saved_lyrics" = "保存した歌詞を削除";
+"download_lyrics" = "歌詞をダウンロード";
+"choose_a_lyrics_provider_in_eeveespotify" = "先に EeveeSpotify の設定で歌詞の取得元を選んでください";
+"checking_saved_lyrics" = "保存済みの歌詞を確認中…";
+"missing_lyrics_for_songs" = "%@ 曲の歌詞が未保存です";
+"recheck_lyrics_from_genius" = "Genius から取得した歌詞を再確認";
+"all_lyrics_are_downloaded" = "すべての歌詞をダウンロード済みです";
+"no_downloaded_songs" = "ダウンロード済みの曲はありません";
+"download_missing_lyrics" = "未保存の歌詞をダウンロード";
+"could_not_verify_downloaded_songs" = "ダウンロード済みの曲を確認できませんでした";
+"spotify_reported_no_downloaded_songs" = "Spotify ではダウンロード済みの曲が見つかりませんでした";
+"delete_all_saved_lyrics" = "保存した歌詞をすべて削除しますか？";
+"your_music_stays_pending_lyrics_downloads" = "曲は残ります。進行中の歌詞のダウンロードは停止します。歌詞はあとで再ダウンロードできます。";
+"delete_lyrics" = "歌詞を削除";
+"pixie_download_manager" = "Pixie ダウンロード管理";
+"download" = "ダウンロード";
+"download_compatibility" = "ダウンロードの動作確認";
+"export" = "書き出し";
+"diagnostics" = "診断ログ";
+"pixie_could_not_initialize_downloads_supported" = "Pixie のダウンロード機能を初期化できませんでした（%@）。対応する Spotify：%@。検出されたバージョン：%@。メニューとログは引き続き利用できます。";
+"downloads_stay_in_spotify_audio_export" = "ダウンロードした曲は Spotify 内に保存されます。音声を書き出すと、「ファイル」に保存したり共有したりできます。";
+"only_change_settings_in_this_menu" = "%@\n\nこのメニューの設定は、ダウンロードがうまくいかない場合に変更してください。";
+"export_downloaded_spotify_audio_to_external" = "Pixie または Spotify の「ファイルとして共有」から、音声を別のアプリや「ファイル」に書き出せます。共有画面で保存先を選んでください。選択した形式は次回以降の書き出しに適用されます。";
+"download_lyrics_for_downloaded_songs_and" = "ダウンロードした曲の歌詞を保存・管理します。";
+"enable_diagnostics_for_detailed_passive_events" = "ダウンロードの詳しい動作を記録するには、診断ログをオンにしてください。";
+"download_quality_is_normal" = "ダウンロード音質は「標準」です";
+"tap_to_switch_to_high_in" = "タップして Spotify の設定で「高音質」に変更";
+"track_download_status" = "曲のダウンロード状況";
+"download_current_track" = "再生中の曲をダウンロード";
+"download_current_track_s_album" = "再生中の曲のアルバムをダウンロード";
+"cancel_download" = "ダウンロードをキャンセル";
+"review_registrations_and_offline_access" = "端末の登録とオフライン再生の状態を確認";
+"configured_request_mode" = "現在のリクエストモード";
+"checking_quotas_and_licenses" = "上限とライセンスを確認中…";
+"verified_fixed_argument_in_the_executable" = "アプリ内の固定値を確認済み";
+"last_selector_returned_authorization_unconfirmed" = "最後に確認した戻り値：%@ · ダウンロードの許可は未確認";
+"no_selector_invocation_observed_this_launch" = "今回の起動ではリクエストモードを確認できていません";
+"downloaded_tracks" = "ダウンロード済みの曲";
+"browse_spotify_offline_music" = "Spotify にオフライン保存した曲を確認";
+"use_ogg_format" = "Ogg 形式で書き出す";
+"lyrics_downloads" = "歌詞のダウンロード";
+"send_log" = "ログを送信";
+"reset_log_2" = "ログをリセット";
+"clear_previous_logs_and_start_a" = "過去のログを消去して新しく記録します";
+"are_you_sure" = "続けますか？";
+"enable_detailed_diagnostics_logging" = "詳細な診断ログを有効にしますか？";
+"no_2" = "いいえ";
+"yes_2" = "はい";
+"restore_mode_0" = "モード0に戻しますか？";
+"the_verified_selector_was_observed_returning" = "戻り値が1であることを確認しました。上限とライセンスを再確認してからモード0に戻します。ダウンロードの可否は別途確認してください。";
+"restore_mode_0_2" = "モード0に戻す";
+"mode_0_restored" = "モード0に戻しました";
+"mode_unchanged" = "モードは変更されませんでした";
+"manage_downloads_2" = "ダウンロード管理";
+"current_track_mode_and_download_status" = "再生中の曲、モード、ダウンロード状況";
+"mode_0_is_verified_in_the" = "アプリ内でモード0を確認しました。ダウンロードの許可は未確認です。";
+"mode_1_is_verified_in_the" = "アプリ内でモード1を確認しました。ダウンロードの許可は未確認です。";
+"only_restoring_a_confirmed_mode_1" = "モード1と確認できた場合のみ、モード0に戻せます。保存済みの設定だけではモードは確認できません。";
+"the_installed_request_mode_cannot_be" = "現在のリクエストモードを確認できないため、変更できません。";
+"the_verified_selector_returned_1_restoring" = "戻り値が1であることを確認しました。モード0に戻せます。ダウンロードの許可は別途確認してください。";
+"audio_export" = "音声の書き出し";
+"reset_log" = "ログをリセットしますか？";
+"clear_the_previous_pixie_log" = "過去の Pixie ログを消去しますか？";
+"previous_pixie_logs_cleared_a_fresh" = "過去の Pixie ログを消去し、新しく記録を開始しました。";
+"previous_pixie_logs_cleared_diagnostics_remains" = "過去の Pixie ログを消去しました。新しく記録するには診断ログをオンにしてください。";
+"preparing_audio_export_large_albums_may" = "音声の書き出しを準備中です。曲数が多いアルバムは時間がかかる場合があります。";
+"no_audio_files_were_exported" = "書き出された音声ファイルはありません。";
+"the_log_is_empty" = "ログは空です。";
