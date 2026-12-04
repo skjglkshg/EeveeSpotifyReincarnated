@@ -34,6 +34,18 @@ enum EeveeCrossfade {
     ]
 }
 
+enum EeveeMusicVideo {
+    static let replacements = [
+        EeveePropertyReplacement(name: "npv_music_video_enabled", scope: "ios-musicvideos-relatedvideopage-impl", modification: .forceBool(true)),
+        EeveePropertyReplacement(name: "enable_music_video_playback", scope: "core-player", modification: .forceBool(true)),
+        EeveePropertyReplacement(name: "allow_showing_music_videos_setting", scope: "ios-video-videocontent-settings-impl", modification: .forceBool(true)),
+        EeveePropertyReplacement(name: "music_videos_enabled", scope: "ios-feature-freetiertrack", modification: .forceBool(true)),
+        EeveePropertyReplacement(name: "enable_music_videos_toggle", scope: "ios-subscriptionmanagement-videosettingspage-impl", modification: .forceBool(true)),
+        EeveePropertyReplacement(name: "floating_music_videos_unit_enabled", scope: "ios-feature-nowplaying", modification: .forceBool(true)),
+        EeveePropertyReplacement(name: "kub_adap_on_npv_music_videos_enabled", scope: "ios-betamax-sdkintegration", modification: .forceBool(true)),
+    ]
+}
+
 func activateEeveeCrossfadeForce() {
     guard NSClassFromString(PreferencesCrossfadeHook.targetName) != nil else {
         eeveeLog("[EeveeSpotify][Crossfade] Skipped: \(PreferencesCrossfadeHook.targetName) not found")

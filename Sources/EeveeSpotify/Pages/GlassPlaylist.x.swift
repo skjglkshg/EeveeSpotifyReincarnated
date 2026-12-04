@@ -230,6 +230,7 @@ extension GlassPlaylist {
         row.shuffle = shuffle
         row.play = play
         row.add = add
+        row.ownPlaylist = PageLookup.find("PlaylistCuration.Row.CurationActionsToolbar", in: controls) != nil
         row.share = share
         row.followControl = follow
         row.bindArtistDownloads(header: host.accessibilityIdentifier == "creator-page" ? controls : nil)

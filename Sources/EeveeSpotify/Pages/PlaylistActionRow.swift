@@ -9,6 +9,9 @@ final class PlaylistActionRow: UIView {
     weak var shuffle: UIView?
     weak var play: UIView?
     weak var add: UIView?
+    // True when the page is a playlist the user can edit (their own or a
+    // collaborative one); Spotify shows no add-to-library button there.
+    var ownPlaylist = false
     weak var share: UIView?
     weak var explore: UIView?
     private(set) weak var sourceRoot: UIView?
@@ -386,6 +389,18 @@ final class PlaylistActionRow: UIView {
         if wasHidden != artistDownloadButton.isHidden { setNeedsLayout() }
     }
 
+        // Whether Spotify itself keeps this control hidden in its hierarchy, up
+    // to the header root (Eevee's own vanish only zeroes alpha, so it never
+    // trips this check).
+    private func nativeHidden(_ view: UIView) -> Bool {
+        var current: UIView? = view
+        while let node = current, node !== sourceRoot {
+            if node.isHidden { return true }
+            current = node.superview
+        }
+        return false
+    }
+
     // Fallback when Spotify's collection state is not available: what the original control exposes.
     // The wording of its accessibility label differs between Spotify versions, so the label is only
     // one of several signals.
@@ -428,8 +443,9 @@ final class PlaylistActionRow: UIView {
     }
 
     func sync() {
-        if addButton.isHidden != (add == nil) {
-            addButton.isHidden = add == nil
+        let addHidden = add == nil || ownPlaylist || (add.map { nativeHidden($0) } ?? true)
+        if addButton.isHidden != addHidden {
+            addButton.isHidden = addHidden
             setNeedsLayout()
         }
         let followVisible = followControl != nil
@@ -460,11 +476,19 @@ final class PlaylistActionRow: UIView {
 
         // Spotify marks shuffle with a small dot under its icon and swaps the icon for smart shuffle.
         let dot = shuffle?.eeveeFirst(UIView.self) { $0.bounds.width <= 8 && $0.bounds.width > 0 && $0.backgroundColor != nil && !$0.isHidden }
+                // The native button is an ElementKit view, not a UIControl, so its
+        // on-state surfaces as the accessibility .selected trait instead.
         let shuffled = (shuffle as? UIControl)?.isSelected == true || dot != nil
+            || shuffle?.accessibilityTraits.contains(.selected) == true
         var shuffleConfig = shuffleButton.configuration
         shuffleConfig?.baseForegroundColor = shuffled ? Theme.accent : .white
         if let icon = shuffle?.eeveeFirst(UIImageView.self, where: { $0.image != nil && $0.bounds.width >= 16 })?.image {
-            shuffleConfig?.image = icon.withRenderingMode(.alwaysTemplate)
+            // A configuration recolors symbol images with its own tint and the
+            // glass button kept them white, so a shuffled icon is pre-tinted
+            // into a plain bitmap the configuration leaves alone (as savedImage).
+            shuffleConfig?.image = shuffled
+                ? icon.withTintColor(Theme.accent, renderingMode: .alwaysOriginal)
+                : icon.withRenderingMode(.alwaysTemplate)
         }
         shuffleDot.isHidden = !shuffled
         shuffleDot.backgroundColor = Theme.accent
