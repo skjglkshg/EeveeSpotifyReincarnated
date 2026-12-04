@@ -112,9 +112,21 @@ enum GlassNowPlayingBar {
             artwork.layer.cornerRadius = artworkRadius(artwork)
             artwork.layer.cornerCurve = .continuous
             artwork.clipsToBounds = true
-            // Music-video fix: do not crop non-square artwork (music videos)
-            // to a square; keep the video's own aspect ratio.
-            artwork.layer.mask = nil
+            // Music videos can render into a non-square artwork view. Crop it to a
+            // centered square before rounding so the corner radius masks the video
+            // instead of stretching an ellipse over it (issue #193).
+            let side = min(artwork.bounds.width, artwork.bounds.height)
+            if side > 0, abs(artwork.bounds.width - artwork.bounds.height) > 1 {
+                let mask = CAShapeLayer()
+                let origin = CGPoint(x: (artwork.bounds.width - side) / 2,
+                    y: (artwork.bounds.height - side) / 2)
+                let rect = CGRect(origin: origin, size: CGSize(width: side, height: side))
+                mask.path = UIBezierPath(roundedRect: rect,
+                    cornerRadius: artworkRadius(artwork)).cgPath
+                artwork.layer.mask = mask
+            } else {
+                artwork.layer.mask = nil
+            }
         }
     }
 
@@ -138,17 +150,12 @@ enum GlassNowPlayingBar {
               let side = fittedArtworkSide(layout, in: card.bounds) else {
             return ArtworkFit(cached: live, held: true, scale: nil)
         }
-        // Music-video fix: fit landscape artwork (music videos) by height so
-        // the video fills the bar vertically instead of shrinking to a square slot.
-        // Shrink landscape artwork slightly (0.94) and shift it 2pt left so its
-        // corners clear the capsule curve and the left margin matches the old bar.
-        let source = artwork.bounds.height
-        let isLandscape = artwork.bounds.width > artwork.bounds.height + 1
-        let scale = min(1, side / source) * (isLandscape ? 0.94 : 1)
+        let source = max(artwork.bounds.width, artwork.bounds.height)
+        let scale = min(1, side / source)
         let visualW = artwork.bounds.width * scale
         let visualH = artwork.bounds.height * scale
         let target = CGRect(
-            x: layout.midX - visualW / 2 - (isLandscape ? 2 : 0), y: layout.midY - visualH / 2, width: visualW, height: visualH
+            x: layout.midX - visualW / 2, y: layout.midY - visualH / 2, width: visualW, height: visualH
         )
         // Scale is absolute, so "already applied" survives a repeat pass. A dropped scale fails this
         // even when the fitted rect (and the bounds) did not change.
