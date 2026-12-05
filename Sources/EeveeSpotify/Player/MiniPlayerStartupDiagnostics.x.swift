@@ -1,6 +1,7 @@
 import Foundation
 import Orion
 import UIKit
+import QuartzCore
 
 enum MiniPlayerStartupDiagnostics {
     private static let lock = NSLock()
@@ -24,6 +25,10 @@ enum MiniPlayerStartupDiagnostics {
               let track = state.perform(Selector(("track")))?.takeUnretainedValue() as? NSObject,
               track.responds(to: Selector(("trackTitle"))) else { return }
         mark("first_track_available")
+        if let title = track.perform(Selector(("trackTitle")))?.takeUnretainedValue() as? String,
+           !title.isEmpty {
+            mark("first_player_track_title_available")
+        }
     }
 
     fileprivate static func mark(_ event: String) {
@@ -50,10 +55,74 @@ class MiniPlayerStartupBarHook: ClassHook<UIViewController> {
         orig.viewDidLayoutSubviews()
         guard let view = target.viewIfLoaded, view.window != nil, !view.bounds.isEmpty else { return }
         MiniPlayerStartupDiagnostics.mark("first_bar_layout_in_window")
+        MiniPlayerVisibilityProbe.observe(view)
     }
 
     func viewDidAppear(_ animated: Bool) {
         orig.viewDidAppear(animated)
         MiniPlayerStartupDiagnostics.mark("bar_view_did_appear")
+        if let view = target.viewIfLoaded {
+            MiniPlayerVisibilityProbe.observe(view)
+        }
+    }
+}
+
+private enum MiniPlayerVisibilityProbe {
+    private static weak var barView: UIView?
+    private static var started = false
+
+    static func observe(_ view: UIView) {
+        guard UserDefaults.debugLoggingEnabled else { return }
+        barView = view
+        guard !started else { return }
+        started = true
+        sample(until: ProcessInfo.processInfo.systemUptime + 6)
+    }
+
+    private static func sample(until deadline: TimeInterval) {
+        guard UserDefaults.debugLoggingEnabled,
+              ProcessInfo.processInfo.systemUptime < deadline else { return }
+        if let barView {
+            MiniPlayerStartupDiagnostics.mark("bar_visibility " + visibility(of: barView))
+            if containsTextLabel(in: barView) {
+                MiniPlayerStartupDiagnostics.mark("first_bar_nonempty_label")
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) {
+            sample(until: deadline)
+        }
+    }
+
+    private static func visibility(of view: UIView) -> String {
+        guard let window = view.window else { return "detached" }
+
+        var ancestor: UIView? = view
+        var clippedRect = renderedRect(of: view, in: window)
+        while let current = ancestor {
+            let layer = current.layer.presentation() ?? current.layer
+            let name = current === view ? "bar" : String(describing: type(of: current))
+            if current.isHidden || layer.isHidden { return "hidden_by=\(name)" }
+            if layer.opacity < 0.01 { return "transparent_at=\(name)" }
+            if current !== view && current.clipsToBounds {
+                clippedRect = clippedRect.intersection(renderedRect(of: current, in: window))
+                if clippedRect.isEmpty { return "clipped_by=\(name)" }
+            }
+            ancestor = current.superview
+        }
+
+        let visibleRect = window.bounds.intersection(clippedRect)
+        return visibleRect.isEmpty ? "outside_window" : "in_window_bounds"
+    }
+
+    private static func renderedRect(of view: UIView, in window: UIWindow) -> CGRect {
+        if let layer = view.layer.presentation(), let root = window.layer.presentation() {
+            return layer.convert(layer.bounds, to: root)
+        }
+        return view.convert(view.bounds, to: window)
+    }
+
+    private static func containsTextLabel(in view: UIView) -> Bool {
+        if let label = view as? UILabel, let text = label.text, !text.isEmpty { return true }
+        return view.subviews.contains(where: containsTextLabel(in:))
     }
 }
