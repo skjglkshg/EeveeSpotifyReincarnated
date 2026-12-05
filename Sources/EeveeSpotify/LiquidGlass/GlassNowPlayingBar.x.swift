@@ -40,15 +40,23 @@ enum GlassNowPlayingBar {
         options.albumTint ? albumColor?.withAlphaComponent(0.2) : nil
     }
 
-    static func style(_ container: UIViewController) {
+    static func prepareForStartup(_ bar: UIView, in container: UIViewController) -> Bool {
+        style(container, startupBar: bar)
+        guard let host = container.viewIfLoaded, let card, let pane else { return false }
+        return card.isDescendant(of: bar) && pane.superview === host
+            && !pane.frame.isEmpty && pane.effect is UIGlassEffect
+    }
+
+    static func style(_ container: UIViewController, startupBar: UIView? = nil) {
         _ = observer
         self.container = container
         guard let host = container.viewIfLoaded else { return }
         host.backgroundColor = .clear
 
-        if card?.isDescendant(of: host) != true {
-            guard let found = findCard(in: host) else {
-                if misses < 10 {
+        let searchRoot = startupBar ?? host
+        if card?.isDescendant(of: searchRoot) != true {
+            guard let found = findCard(in: searchRoot) else {
+                if startupBar == nil, misses < 10 {
                     misses += 1
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak container] in
                         if let container { style(container) }
