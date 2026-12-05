@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreText
 import EeveeSpotifyC
 import Foundation
 import Orion
@@ -31,7 +32,7 @@ enum MiniPlayerStartupResume {
         guard supportedBuild, NSClassFromString(MiniPlayerStartupBarHook.targetName) != nil else { return }
         _ = startedAt
         MiniPlayerStartupResumeGroup().activate()
-        MiniPlayerStartupAudioRoute.activate()
+        MiniPlayerStableOutputHooks().activate()
     }
 
     static func observeNativePlayer(_ observable: AnyObject) {
@@ -42,14 +43,17 @@ enum MiniPlayerStartupResume {
     }
 
     static func observePlayerState(_ state: AnyObject) {
-        guard supportedBuild, withinLaunchWindow else { return }
-        let allowed = (state as? NSObject).map(permitsResume(_:)) ?? false
+        guard supportedBuild else { return }
+        let nativeState = state as? NSObject
+        let launching = withinLaunchWindow
+        let allowed = launching && (nativeState.map(permitsResume(_:)) ?? false)
         DispatchQueue.main.async {
-            canResume = allowed
+            if launching { canResume = allowed }
+            MiniPlayerStableOutput.observe(nativeState, duringLaunch: launching)
         }
     }
 
-    fileprivate static var withinLaunchWindow: Bool {
+    private static var withinLaunchWindow: Bool {
         ProcessInfo.processInfo.systemUptime - startedAt < launchWindow
     }
 
@@ -86,7 +90,6 @@ enum MiniPlayerStartupResume {
         guard !samplingStarted else { return }
         samplingStarted = true
         MiniPlayerStartupTrace.start(on: view)
-        MiniPlayerStartupAudioRoute.barDidLayOut()
         sampleBar()
     }
 
@@ -146,7 +149,7 @@ enum MiniPlayerStartupResume {
                 restoreTranslation()
                 return
             }
-            MiniPlayerStartupOutputSwitcher.prepare(in: bar)
+            if let controller { MiniPlayerStableOutput.prepare(in: controller) }
             temporarilyRevealedView = wrapper
             nativeWantsHidden = true
             changingVisibility = true
@@ -195,7 +198,6 @@ enum MiniPlayerStartupResume {
             finish()
             return
         }
-        if canResume { MiniPlayerStartupOutputSwitcher.retry(in: bar) }
         guard let tabs = tabBar(in: window), let top = tabBarTop(tabs, in: window),
               let presented = naturalRect(bar, in: window, presented: true),
               let model = naturalRect(bar, in: window, presented: false),
@@ -580,163 +582,368 @@ private final class MiniPlayerStartupTicker: NSObject {
     @objc func tick() { MiniPlayerStartupResume.sampleBar() }
 }
 
-private enum MiniPlayerStartupOutputSwitcher {
-    private static let holderClass = NSClassFromString("_TtC23Connect_EntryPointsImpl37ConnectButtonOutputSwitcherViewHolder")
-    private static let modelClass = NSClassFromString("_TtC23Connect_EntryPointsImpl40ConnectButtonOutputSwitcherViewModelImpl")
-    private static let updateSelector = Selector((
-        "modelDidUpdateConnectToDisconnectedStateWithAudioOutputDeviceName:audioOutputDeviceType:audioOutputConnectionType:"
-    ))
-    private static var retryUntil: TimeInterval = 0
-    private static var nextAttempt: TimeInterval = 0
+private final class MiniPlayerStableOutput {
+    private struct Port: Equatable {
+        let name: String
+        let icon: String
+        let captionIcon: String
 
-    static func prepare(in bar: UIView) {
-        retryUntil = ProcessInfo.processInfo.systemUptime + 0.75
-        retry(in: bar)
-    }
-
-    static func retry(in bar: UIView) {
-        let now = ProcessInfo.processInfo.systemUptime
-        guard retryUntil > 0, now >= nextAttempt else { return }
-        guard now < retryUntil else {
-            retryUntil = 0
-            writeDebugLog("[MiniPlayerStartup] native_startup_output_switcher_unavailable")
-            return
-        }
-        nextAttempt = now + 0.08
-
-        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
-        guard let output = outputs.first(where: { presentation(for: $0.portType) != nil }),
-              let presentation = presentation(for: output.portType), !output.portName.isEmpty else {
-            retryUntil = 0
-            return
-        }
-        guard let holderClass, let modelClass else { return }
-        let holder = bar.eeveeFirst(UIView.self) {
-            ObjectIdentifier(type(of: $0)) == ObjectIdentifier(holderClass)
-        }
-        guard let holder, let model = viewModel(of: holder, holderClass: holderClass),
-              ObjectIdentifier(type(of: model)) == ObjectIdentifier(modelClass) else { return }
-
-        // A single initial update allows the regular Connect callbacks to take over immediately.
-        retryUntil = 0
-        guard isWaitingForOutput(model, modelClass: modelClass),
-              let method = class_getInstanceMethod(modelClass, updateSelector),
-              let encoding = method_getTypeEncoding(method), String(cString: encoding) == "v40@0:8@16Q24Q32" else { return }
-        typealias Update = @convention(c) (NSObject, Selector, NSString, UInt, UInt) -> Void
-        let update = unsafeBitCast(method_getImplementation(method), to: Update.self)
-        UIView.performWithoutAnimation {
-            update(model, updateSelector, output.portName as NSString, presentation.device, presentation.connection)
-        }
-        writeDebugLog("[MiniPlayerStartup] native_startup_output_shown port=\(output.portType.rawValue)")
-    }
-
-    private static func presentation(for port: AVAudioSession.Port) -> (device: UInt, connection: UInt)? {
-        // These are the output switcher's presentation values on Spotify build 920002054.
-        switch port {
-        case .bluetoothA2DP, .bluetoothLE, .bluetoothHFP: return (0, 2)
-        case .airPlay: return (4, 3)
-        case .carAudio: return (12, 4)
-        default: return nil
-        }
-    }
-
-    private static func viewModel(of holder: UIView, holderClass: AnyClass) -> NSObject? {
-        // The verified holder has a class-bound Swift protocol field; its first word is the object.
-        guard let field = class_getInstanceVariable(holderClass, "viewModel") else { return nil }
-        let offset = ivar_getOffset(field)
-        guard offset >= MemoryLayout<UInt>.size,
-              offset + 2 * MemoryLayout<UInt>.size <= class_getInstanceSize(holderClass) else { return nil }
-        return withExtendedLifetime(holder) {
-            let bytes = UnsafeRawPointer(Unmanaged.passUnretained(holder).toOpaque())
-            return bytes.load(fromByteOffset: offset, as: Optional<Unmanaged<NSObject>>.self)?.takeUnretainedValue()
-        }
-    }
-
-    private static func isWaitingForOutput(_ model: NSObject, modelClass: AnyClass) -> Bool {
-        // Only seed the unnamed local state. Connected and connecting states have different tags.
-        guard let field = class_getInstanceVariable(modelClass, "connectionState") else { return false }
-        let offset = ivar_getOffset(field)
-        guard offset == 80, class_getInstanceSize(modelClass) > offset + 40 else { return false }
-        let bytes = UnsafeRawPointer(Unmanaged.passUnretained(model).toOpaque()).advanced(by: offset)
-        let stateTag = bytes.load(fromByteOffset: 40, as: UInt8.self)
-        return stateTag & 0xc0 == 0x40
-            && bytes.load(as: UInt64.self) == 0
-            && bytes.load(fromByteOffset: 8, as: UInt64.self) == 0
-    }
-}
-
-private enum MiniPlayerStartupAudioRoute {
-    private static let eventSourceClass = NSClassFromString("_TtC22Connect_AggregatorImpl25WirelessRouterEventSource")
-    private static let refreshSelector = Selector(("pullWirelessRoutesAvailability"))
-    private static let activeNameSelector = Selector(("activeDeviceName"))
-    private static let changedSelector = Selector(("wirelessActiveDeviceDidChange"))
-    private static weak var manager: NSObject?
-    private static weak var eventSource: NSObject?
-    private static var barLaidOut = false
-    private static var requestedRefresh = false
-    private static var deliveredCurrentRoute = false
-
-    static func activate() {
-        guard eventSourceClass != nil, NSClassFromString(MiniPlayerWirelessRoutesHook.targetName) != nil else { return }
-        MiniPlayerWirelessRoutesGroup().activate()
-    }
-
-    static func observe(_ source: NSObject, manager routes: NSObject) {
-        guard MiniPlayerStartupResume.withinLaunchWindow, let eventSourceClass,
-              source.isKind(of: eventSourceClass) else { return }
-        // Give Spotify time to finish registering the source with its event consumers.
-        DispatchQueue.main.async { [weak source, weak routes] in
-            guard let source, let routes else { return }
-            if manager !== routes || eventSource !== source {
-                requestedRefresh = false
-                deliveredCurrentRoute = false
+        static func current() -> Port? {
+            for output in AVAudioSession.sharedInstance().currentRoute.outputs {
+                guard !output.portName.isEmpty else { continue }
+                let glyphs: (String, String)
+                switch output.portType {
+                case .bluetoothA2DP, .bluetoothLE, .bluetoothHFP: glyphs = ("\u{F336}", "\u{F494}")
+                case .airPlay: glyphs = ("\u{F553}", "\u{F552}")
+                case .carAudio: glyphs = ("\u{F3D8}", "\u{F271}")
+                case .headphones: glyphs = ("\u{F336}", "\u{F335}")
+                default: continue
+                }
+                return Port(name: output.portName, icon: glyphs.0, captionIcon: glyphs.1)
             }
-            manager = routes
-            eventSource = source
-            refresh()
+            return nil
         }
     }
 
-    static func barDidLayOut() {
-        barLaidOut = true
-        refresh()
+    private struct Track: Equatable {
+        let title: String
+        let artist: String
+
+        init?(state: NSObject) {
+            guard let item = MiniPlayerStableOutput.object(state, "track") as? NSObject,
+                  let title = MiniPlayerStableOutput.object(item, "trackTitle") as? String,
+                  !title.isEmpty else { return nil }
+            self.title = title
+            artist = MiniPlayerStableOutput.object(item, "spt_artistsString") as? String
+                ?? MiniPlayerStableOutput.object(item, "artistName") as? String ?? ""
+        }
     }
 
-    private static func refresh() {
-        guard MiniPlayerStartupResume.withinLaunchWindow,
-              UIApplication.shared.applicationState != .background,
-              let manager, let eventSource else { return }
-        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
-        guard !outputs.isEmpty else { return }
+    private final class MaskedView {
+        weak var view: UIView?
+        let previousMask: CALayer?
+        let mask = CALayer()
 
-        if !requestedRefresh, manager.responds(to: refreshSelector) {
-            requestedRefresh = true
-            // Let Spotify determine whether the current output should appear in the bar.
-            _ = manager.perform(refreshSelector)
-            writeDebugLog("[MiniPlayerStartup] native_wireless_route_refresh")
+        init(_ view: UIView) {
+            self.view = view
+            previousMask = view.layer.mask
+        }
+    }
+
+    private static let contentClass = NSClassFromString(MiniPlayerStartupContentHook.targetName)
+    private static let informationClass = NSClassFromString("_TtC18NowPlaying_BarImpl25InformationViewController")
+    private static let connectInformationClass = NSClassFromString("_TtC18NowPlaying_BarImpl32ConnectInformationViewController")
+    private static let connectButtonClasses = [
+        MiniPlayerStartupConnectButtonViewHook.targetName,
+        MiniPlayerStartupConnectSwitcherViewHook.targetName
+    ].compactMap(NSClassFromString)
+    private static let connectStateClass = NSClassFromString(MiniPlayerStartupConnectStateViewHook.targetName)
+    private static let stockGreen = UIColor(red: 30.0 / 255, green: 215.0 / 255, blue: 96.0 / 255, alpha: 1)
+    private static var track: Track?
+    private static var presentation: MiniPlayerStableOutput?
+    private static var remotePlayback = false
+
+    private weak var controller: UIViewController?
+    private let overlay = UIView()
+    private let title = UILabel()
+    private let outputName = UILabel()
+    private let outputIcon = UILabel()
+    private let captionIcon = UILabel()
+    private let titleColor: UIColor
+    private let artistColor: UIColor
+    private var renderedTrack: Track?
+    private var renderedPort: Port?
+    private var maskedViews: [MaskedView] = []
+    private var routeObserver: NSObjectProtocol?
+    private var pendingRouteCheck: DispatchWorkItem?
+
+    static func observe(_ state: NSObject?, duringLaunch: Bool) {
+        guard duringLaunch || presentation != nil,
+              let state, let newTrack = Track(state: state), track != newTrack else { return }
+        track = newTrack
+        presentation?.renderTrack(newTrack)
+    }
+
+    static func prepare(in owner: UIViewController) {
+        guard presentation == nil, !remotePlayback, let track, let port = Port.current() else { return }
+        guard let content = owner.children.first(where: { classIs($0, contentClass) }),
+              let host = content.viewIfLoaded,
+              let information = content.children.first(where: { classIs($0, informationClass) })?.viewIfLoaded,
+              let control = host.eeveeFirst(UIView.self, where: { isConnectButton($0) && !$0.isHidden && !$0.bounds.isEmpty }),
+              let font = iconFont(size: 24), let smallerFont = iconFont(size: 12) else {
+            writeDebugLog("[MiniPlayerStartup] stable_output_layout_unavailable")
+            return
         }
 
-        guard barLaidOut, !deliveredCurrentRoute, manager.responds(to: activeNameSelector),
-              let activeName = manager.perform(activeNameSelector)?.takeUnretainedValue() as? String,
-              !activeName.isEmpty, outputs.contains(where: {
-                  $0.portName.caseInsensitiveCompare(activeName) == .orderedSame
-              }), eventSource.responds(to: changedSelector) else { return }
-        // An unchanged Spotify route can skip notifying recently registered consumers.
-        deliveredCurrentRoute = true
-        _ = eventSource.perform(changedSelector)
-        writeDebugLog("[MiniPlayerStartup] native_wireless_route_republished")
+        let titleLabel = information.eeveeFirst(UILabel.self) { $0.text == track.title }
+        let titleRect = titleLabel.map { $0.convert($0.bounds, to: host) } ?? information.convert(information.bounds, to: host)
+        let controlRect = control.convert(control.bounds, to: host)
+        guard !titleRect.isEmpty, !controlRect.isEmpty, titleRect.minX + 45 < controlRect.midX,
+              host.bounds.intersects(controlRect) else { return }
+
+        let renderer = MiniPlayerStableOutput(
+            controller: content, host: host, titleLabel: titleLabel,
+            textLeft: titleRect.minX - host.bounds.minX,
+            iconRight: host.bounds.maxX - controlRect.midX,
+            iconCenterY: controlRect.midY - host.bounds.midY,
+            font: font, smallerFont: smallerFont
+        )
+        presentation = renderer
+        renderer.renderTrack(track)
+        renderer.renderPort(port)
+        renderer.maskNativeViews()
+        host.layoutIfNeeded()
+        writeDebugLog("[MiniPlayerStartup] stable_output_installed")
+    }
+
+    static func contentDidLayOut(_ controller: UIViewController) {
+        guard presentation?.controller === controller else { return }
+        presentation?.maskNativeViews()
+    }
+
+    static func nativeControlDidMove(_ view: UIView) {
+        guard let presentation, let host = presentation.controller?.viewIfLoaded,
+              view.isDescendant(of: host), isNativeControl(view) else { return }
+        presentation.mask(view)
+    }
+
+    static func activeEntityDidChange(_ entity: NSObject?) {
+        let selector = Selector(("isSelf"))
+        if let entity, let method = class_getInstanceMethod(type(of: entity), selector),
+           let encoding = method_getTypeEncoding(method), String(cString: encoding) == "B16@0:8" {
+            typealias Getter = @convention(c) (NSObject, Selector) -> Bool
+            let getIsSelf = unsafeBitCast(method_getImplementation(method), to: Getter.self)
+            remotePlayback = !getIsSelf(entity, selector)
+        } else {
+            remotePlayback = false
+        }
+        if remotePlayback { stop() }
+    }
+
+    private static func stop() {
+        presentation?.restoreNativeViews()
+        presentation = nil
+    }
+
+    private init(controller: UIViewController, host: UIView, titleLabel: UILabel?,
+                 textLeft: CGFloat, iconRight: CGFloat, iconCenterY: CGFloat,
+                 font: UIFont, smallerFont: UIFont) {
+        self.controller = controller
+        titleColor = titleLabel?.textColor ?? .white
+        artistColor = titleColor.withAlphaComponent(0.70)
+        let textFont = titleLabel?.font ?? UIFont(name: "SpotifyMixUI-Regular", size: 14) ?? .systemFont(ofSize: 14)
+        title.font = textFont
+        title.lineBreakMode = .byTruncatingTail
+        outputName.font = UIFont(name: textFont.fontName, size: 11) ?? .systemFont(ofSize: 11)
+        outputName.textColor = Self.stockGreen
+        outputName.lineBreakMode = .byTruncatingTail
+        captionIcon.font = smallerFont
+        captionIcon.textColor = Self.stockGreen
+        outputIcon.font = font
+        outputIcon.textColor = Self.stockGreen
+
+        let caption = UIStackView(arrangedSubviews: [captionIcon, outputName])
+        caption.axis = .horizontal
+        caption.alignment = .center
+        caption.spacing = 4
+        let labels = UIStackView(arrangedSubviews: [title, caption])
+        labels.axis = .vertical
+        labels.spacing = 1
+        captionIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
+        overlay.frame = host.bounds
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        overlay.isUserInteractionEnabled = false
+        overlay.accessibilityElementsHidden = true
+        labels.translatesAutoresizingMaskIntoConstraints = false
+        outputIcon.translatesAutoresizingMaskIntoConstraints = false
+        overlay.addSubview(labels)
+        overlay.addSubview(outputIcon)
+        host.addSubview(overlay)
+        NSLayoutConstraint.activate([
+            labels.leadingAnchor.constraint(equalTo: overlay.leadingAnchor, constant: textLeft),
+            labels.centerYAnchor.constraint(equalTo: outputIcon.centerYAnchor),
+            labels.trailingAnchor.constraint(equalTo: outputIcon.leadingAnchor, constant: -12),
+            outputIcon.centerXAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -iconRight),
+            outputIcon.centerYAnchor.constraint(equalTo: overlay.centerYAnchor, constant: iconCenterY)
+        ])
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.routeDidChange() }
+    }
+
+    deinit {
+        pendingRouteCheck?.cancel()
+        if let routeObserver { NotificationCenter.default.removeObserver(routeObserver) }
+    }
+
+    private func routeDidChange() {
+        pendingRouteCheck?.cancel()
+        if let port = Port.current() {
+            renderPort(port)
+            return
+        }
+        // An audio-session reconfiguration can temporarily report the phone speaker.
+        let check = DispatchWorkItem { [weak self] in
+            guard let self, Self.presentation === self else { return }
+            if let port = Port.current() { self.renderPort(port) }
+            else { Self.stop() }
+        }
+        pendingRouteCheck = check
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250), execute: check)
+    }
+
+    private func renderTrack(_ track: Track) {
+        guard renderedTrack != track else { return }
+        renderedTrack = track
+        let text = NSMutableAttributedString(string: track.title, attributes: [.foregroundColor: titleColor])
+        if !track.artist.isEmpty {
+            text.append(NSAttributedString(string: " • " + track.artist, attributes: [.foregroundColor: artistColor]))
+        }
+        title.attributedText = text
+    }
+
+    private func renderPort(_ port: Port) {
+        guard renderedPort != port else { return }
+        renderedPort = port
+        UIView.performWithoutAnimation {
+            outputName.text = port.name
+            outputIcon.text = port.icon
+            captionIcon.text = port.captionIcon
+        }
+    }
+
+    private func maskNativeViews() {
+        guard let controller, let host = controller.viewIfLoaded else { return }
+        maskedViews.removeAll { $0.view == nil }
+        for child in controller.children where Self.classIs(child, Self.informationClass)
+            || Self.classIs(child, Self.connectInformationClass) {
+            if let view = child.viewIfLoaded, view.isDescendant(of: host) { mask(view) }
+        }
+        maskNativeControls(in: host)
+        if overlay.superview === host, host.subviews.last !== overlay {
+            host.bringSubviewToFront(overlay)
+        }
+    }
+
+    private func maskNativeControls(in view: UIView) {
+        if Self.isNativeControl(view) {
+            mask(view)
+            return
+        }
+        for child in view.subviews where child !== overlay {
+            maskNativeControls(in: child)
+        }
+    }
+
+    private func mask(_ view: UIView) {
+        let entry: MaskedView
+        if let existing = maskedViews.first(where: { $0.view === view }) {
+            entry = existing
+        } else {
+            entry = MaskedView(view)
+            maskedViews.append(entry)
+        }
+        guard view.layer.mask !== entry.mask else { return }
+        // Mask the native drawing while leaving its layout, hit testing and actions in place.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        view.layer.mask = entry.mask
+        CATransaction.commit()
+    }
+
+    private func restoreNativeViews() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for entry in maskedViews {
+            if let view = entry.view, view.layer.mask === entry.mask { view.layer.mask = entry.previousMask }
+        }
+        overlay.removeFromSuperview()
+        CATransaction.commit()
+    }
+
+    private static func classIs(_ object: NSObject, _ cls: AnyClass?) -> Bool {
+        guard let cls else { return false }
+        return object.isKind(of: cls)
+    }
+
+    private static func isConnectButton(_ view: UIView) -> Bool {
+        view.accessibilityIdentifier == "mobile-nowplaying-connect-button"
+            || connectButtonClasses.contains { view.isKind(of: $0) }
+    }
+
+    private static func isNativeControl(_ view: UIView) -> Bool {
+        isConnectButton(view) || classIs(view, connectStateClass)
+    }
+
+    private static func object(_ receiver: NSObject, _ key: String) -> AnyObject? {
+        let selector = NSSelectorFromString(key)
+        guard receiver.responds(to: selector) else { return nil }
+        return receiver.perform(selector)?.takeUnretainedValue()
+    }
+
+    private static func iconFont(size: CGFloat) -> UIFont? {
+        if let font = UIFont(name: "spoticon", size: size) { return font }
+        guard let url = Bundle.main.privateFrameworksURL?.appendingPathComponent(
+            "SpotifyShared.framework/Fonts.bundle/spoticon.ttf"
+        ) else { return nil }
+        _ = CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+        return UIFont(name: "spoticon", size: size)
     }
 }
 
-struct MiniPlayerWirelessRoutesGroup: HookGroup {}
+struct MiniPlayerStableOutputHooks: HookGroup {}
 
-class MiniPlayerWirelessRoutesHook: ClassHook<NSObject> {
-    typealias Group = MiniPlayerWirelessRoutesGroup
-    static let targetName = "_TtC31Connect_WirelessRoutesSwiftImpl21WirelessRoutesManager"
+class MiniPlayerStartupContentHook: ClassHook<UIViewController> {
+    typealias Group = MiniPlayerStableOutputHooks
+    static let targetName = "_TtC18NowPlaying_BarImpl35ContentViewControllerImplementation"
 
-    func addObserver(_ observer: NSObject) {
-        orig.addObserver(observer)
-        MiniPlayerStartupAudioRoute.observe(observer, manager: target)
+    func viewDidLayoutSubviews() {
+        orig.viewDidLayoutSubviews()
+        MiniPlayerStableOutput.contentDidLayOut(target)
+    }
+}
+
+class MiniPlayerStartupConnectButtonViewHook: ClassHook<UIView> {
+    typealias Group = MiniPlayerStableOutputHooks
+    static let targetName = "_TtC23Connect_EntryPointsImpl17ConnectButtonView"
+
+    func didMoveToWindow() {
+        orig.didMoveToWindow()
+        MiniPlayerStableOutput.nativeControlDidMove(target)
+    }
+}
+
+class MiniPlayerStartupConnectSwitcherViewHook: ClassHook<UIView> {
+    typealias Group = MiniPlayerStableOutputHooks
+    static let targetName = "_TtC23Connect_EntryPointsImpl37ConnectButtonOutputSwitcherViewHolder"
+
+    func didMoveToWindow() {
+        orig.didMoveToWindow()
+        MiniPlayerStableOutput.nativeControlDidMove(target)
+    }
+}
+
+class MiniPlayerStartupConnectStateViewHook: ClassHook<UIView> {
+    typealias Group = MiniPlayerStableOutputHooks
+    static let targetName = "_TtC23Connect_EntryPointsImpl16ConnectStateView"
+
+    func didMoveToWindow() {
+        orig.didMoveToWindow()
+        MiniPlayerStableOutput.nativeControlDidMove(target)
+    }
+}
+
+class MiniPlayerStartupConnectIntegrationHook: ClassHook<NSObject> {
+    typealias Group = MiniPlayerStableOutputHooks
+    static let targetName = "_TtC23Connect_EntryPointsImpl37ConnectUINowPlayingBarIntegrationImpl"
+
+    func aggregator(_ aggregator: NSObject, didUpdateActiveConnectEntity entity: NSObject?) {
+        orig.aggregator(aggregator, didUpdateActiveConnectEntity: entity)
+        if Thread.isMainThread {
+            MiniPlayerStableOutput.activeEntityDidChange(entity)
+        } else {
+            DispatchQueue.main.async { MiniPlayerStableOutput.activeEntityDidChange(entity) }
+        }
     }
 }
 
