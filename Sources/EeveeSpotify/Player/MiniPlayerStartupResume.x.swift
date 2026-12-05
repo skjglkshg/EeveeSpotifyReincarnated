@@ -1,6 +1,7 @@
 import EeveeSpotifyC
 import Foundation
 import Orion
+import ObjectiveC.runtime
 import QuartzCore
 import UIKit
 
@@ -11,7 +12,12 @@ enum MiniPlayerStartupResume {
     private static let startedAt = ProcessInfo.processInfo.systemUptime
     private static weak var player: NSObject?
     private static weak var bar: UIView?
-    private static weak var button: UIButton?
+    private static weak var temporarilyRevealedView: UIView?
+    private static weak var playTarget: UIButton?
+    private static var originalTransform: CGAffineTransform?
+    private static var appliedTransform: CGAffineTransform?
+    private static var changingVisibility = false
+    private static var observesNativeVisibility = false
     private static var canResume = false
     private static var samplingStarted = false
     private static var finished = false
@@ -77,37 +83,139 @@ enum MiniPlayerStartupResume {
 
     private static func sampleBar() {
         guard !finished else { return }
-        guard withinLaunchWindow else {
-            finish()
+        guard withinLaunchWindow, let bar, let window = bar.window else {
+            finish(restoreHidden: true)
+            return
+        }
+        guard UIApplication.shared.applicationState == .active,
+              window.rootViewController?.presentedViewController == nil else {
+            if temporarilyRevealedView != nil { finish(restoreHidden: true) }
+            if !finished { scheduleSample() }
             return
         }
 
-        if let bar, let window = bar.window, isVisible(bar, in: window) {
-            finish()
-            return
-        }
-
-        if let bar, let window = bar.window, canOfferResume(in: window) {
-            if button?.superview !== window {
-                showButton(in: window)
+        if temporarilyRevealedView == nil {
+            if isVisible(bar, in: window) {
+                finish(restoreHidden: false)
+                return
             }
-        } else {
-            button?.removeFromSuperview()
+            if canResume, let player, EeveeCanRequestNativeResume(player) {
+                revealNativeBar(bar, in: window)
+            }
+        } else if !canResume {
+            playTarget?.removeFromSuperview()
         }
+        scheduleSample()
+    }
 
+    private static func scheduleSample() {
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) {
             sampleBar()
         }
     }
 
-    private static func isVisible(_ view: UIView, in window: UIWindow) -> Bool {
-        var visibleRect = window.bounds.intersection(renderedRect(of: view, in: window))
+    private static func revealNativeBar(_ bar: UIView, in window: UIWindow) {
+        guard let wrapper = hiddenBarWrapper(for: bar), bar.transform == .identity else { return }
+        let rect = bar.convert(bar.bounds, to: window)
+        guard rect.width >= 200, (35...100).contains(rect.height), rect.midY > window.bounds.midY,
+              rect.midX >= window.bounds.minX, rect.midX <= window.bounds.maxX else { return }
+
+        var offset: CGFloat = 0
+        if rect.maxY > window.safeAreaLayoutGuide.layoutFrame.maxY {
+            guard let top = tabBarTop(in: window) else { return }
+            offset = top - 4 - rect.maxY
+            guard offset < 0, offset >= -2 * rect.height - 100 else { return }
+        }
+        guard observeNativeVisibility(of: wrapper) else { return }
+
+        UIView.performWithoutAnimation {
+            temporarilyRevealedView = wrapper
+            if offset != 0 {
+                originalTransform = bar.transform
+                let transform = CGAffineTransform(translationX: 0, y: offset)
+                appliedTransform = transform
+                bar.transform = transform
+            }
+            changingVisibility = true
+            wrapper.isHidden = false
+            changingVisibility = false
+        }
+
+        guard isVisible(bar, in: window, usePresentation: false) else {
+            finish(restoreHidden: true)
+            return
+        }
+
+        if let play = originalPlayView(in: bar) {
+            let target = UIButton(type: .custom)
+            target.isAccessibilityElement = false
+            target.translatesAutoresizingMaskIntoConstraints = false
+            target.addAction(UIAction { _ in requestResume() }, for: .touchUpInside)
+            play.addSubview(target)
+            NSLayoutConstraint.activate([
+                target.leadingAnchor.constraint(equalTo: play.leadingAnchor),
+                target.trailingAnchor.constraint(equalTo: play.trailingAnchor),
+                target.topAnchor.constraint(equalTo: play.topAnchor),
+                target.bottomAnchor.constraint(equalTo: play.bottomAnchor)
+            ])
+            playTarget = target
+        }
+        writeDebugLog("[MiniPlayerStartup] original_bar_shown_early")
+    }
+
+    private static func hiddenBarWrapper(for bar: UIView) -> UIView? {
+        var ancestor = bar.superview
+        while let view = ancestor, !(view is UIWindow) {
+            if view.isHidden {
+                return String(describing: type(of: view)) == "TouchPassthroughView" ? view : nil
+            }
+            ancestor = view.superview
+        }
+        return nil
+    }
+
+    private static func tabBarTop(in window: UIWindow) -> CGFloat? {
+        if #available(iOS 26.0, *), let stock = GlassTabBar.stock, stock.window === window {
+            return stock.convert(stock.bounds, to: window).minY - GlassTabBar.extraHeight
+        }
+        let nativeClass = NSClassFromString("_TtC23NavigationUI_TabBarImpl10TabBarView")
+        return findView(in: window) { view in
+            guard !view.isHidden else { return false }
+            return view is UITabBar || nativeClass.map { view.isKind(of: $0) } == true
+        }.map { $0.convert($0.bounds, to: window).minY }
+    }
+
+    private static func originalPlayView(in bar: UIView) -> UIView? {
+        findView(in: bar) { view in
+            guard !view.isHidden, view.isUserInteractionEnabled, !view.bounds.isEmpty else { return false }
+            let name = NSStringFromClass(type(of: view))
+            return view.accessibilityIdentifier == "now-playing-bar-play-button"
+                || name == "SPTNowPlayingPlayButton" || name == "SPTNowPlayingPlayButtonV2"
+        }
+    }
+
+    private static func findView(in view: UIView, matching predicate: (UIView) -> Bool) -> UIView? {
+        if predicate(view) { return view }
+        for child in view.subviews {
+            if let match = findView(in: child, matching: predicate) { return match }
+        }
+        return nil
+    }
+
+    private static func isVisible(_ view: UIView, in window: UIWindow, usePresentation: Bool = true) -> Bool {
+        func rect(_ ancestor: UIView) -> CGRect {
+            if usePresentation, let layer = ancestor.layer.presentation(), let root = window.layer.presentation() {
+                return layer.convert(layer.bounds, to: root)
+            }
+            return ancestor.convert(ancestor.bounds, to: window)
+        }
+        var visibleRect = window.bounds.intersection(rect(view))
         var ancestor: UIView? = view
         while let current = ancestor {
-            let layer = current.layer.presentation() ?? current.layer
+            let layer = (usePresentation ? current.layer.presentation() : nil) ?? current.layer
             if current.isHidden || layer.isHidden || layer.opacity < 0.01 { return false }
             if current !== view && current.clipsToBounds {
-                visibleRect = visibleRect.intersection(renderedRect(of: current, in: window))
+                visibleRect = visibleRect.intersection(rect(current))
             }
             if visibleRect.isEmpty { return false }
             ancestor = current.superview
@@ -115,55 +223,46 @@ enum MiniPlayerStartupResume {
         return true
     }
 
-    private static func renderedRect(of view: UIView, in window: UIWindow) -> CGRect {
-        if let layer = view.layer.presentation(), let root = window.layer.presentation() {
-            return layer.convert(layer.bounds, to: root)
+    private static func observeNativeVisibility(of view: UIView) -> Bool {
+        guard !observesNativeVisibility else { return true }
+        let cls: AnyClass = type(of: view)
+        let selector = #selector(setter: UIView.isHidden)
+        guard let method = class_getInstanceMethod(cls, selector),
+              let encoding = method_getTypeEncoding(method) else { return false }
+        typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
+        let original = unsafeBitCast(method_getImplementation(method), to: Setter.self)
+        let replacement = imp_implementationWithBlock({ (target: UIView, hidden: Bool) in
+            if Thread.isMainThread, !changingVisibility, target === temporarilyRevealedView {
+                finish(restoreHidden: false)
+            }
+            original(target, selector, hidden)
+        } as @convention(block) (UIView, Bool) -> Void)
+        if !class_addMethod(cls, selector, replacement, encoding) {
+            class_replaceMethod(cls, selector, replacement, encoding)
         }
-        return view.convert(view.bounds, to: window)
+        observesNativeVisibility = true
+        return true
     }
 
-    private static func canOfferResume(in window: UIWindow) -> Bool {
-        guard canResume, UIApplication.shared.applicationState == .active,
-              window.rootViewController?.presentedViewController == nil,
-              let player else { return false }
-        return EeveeCanRequestNativeResume(player)
-    }
-
-    private static func showButton(in window: UIWindow) {
-        button?.removeFromSuperview()
-        let resumeButton = UIButton(type: .system)
-        let isJapanese = Locale.preferredLanguages.first?.hasPrefix("ja") == true
-        resumeButton.setTitle(isJapanese ? "再生を再開" : "Resume playback", for: .normal)
-        resumeButton.setTitleColor(.white, for: .normal)
-        resumeButton.backgroundColor = UIColor(white: 0.18, alpha: 1)
-        resumeButton.layer.cornerRadius = 10
-        resumeButton.contentEdgeInsets = UIEdgeInsets(top: 8, left: 14, bottom: 8, right: 14)
-        resumeButton.translatesAutoresizingMaskIntoConstraints = false
-        resumeButton.addAction(UIAction { [weak window] _ in
-            if let window { requestResume(in: window) }
-        }, for: .touchUpInside)
-        window.addSubview(resumeButton)
-        let safeArea = window.safeAreaLayoutGuide
-        NSLayoutConstraint.activate([
-            resumeButton.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor, constant: -16),
-            resumeButton.leadingAnchor.constraint(greaterThanOrEqualTo: safeArea.leadingAnchor, constant: 16),
-            resumeButton.bottomAnchor.constraint(equalTo: safeArea.bottomAnchor, constant: -72),
-            resumeButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
-        ])
-        button = resumeButton
-    }
-
-    private static func requestResume(in window: UIWindow) {
-        guard !finished, withinLaunchWindow, button?.superview === window,
-              let bar, bar.window === window, !isVisible(bar, in: window),
-              canOfferResume(in: window), let player else { return }
-        finish()
+    private static func requestResume() {
+        guard !finished, withinLaunchWindow, canResume, let player,
+              UIApplication.shared.applicationState == .active else { return }
+        canResume = false
+        playTarget?.removeFromSuperview()
         _ = EeveeRequestNativeResume(player)
     }
 
-    private static func finish() {
+    private static func finish(restoreHidden: Bool) {
         finished = true
-        button?.removeFromSuperview()
+        let view = temporarilyRevealedView
+        temporarilyRevealedView = nil
+        playTarget?.removeFromSuperview()
+        UIView.performWithoutAnimation {
+            if let bar, let originalTransform, let appliedTransform, bar.transform == appliedTransform {
+                bar.transform = originalTransform
+            }
+            if restoreHidden { view?.isHidden = true }
+        }
     }
 }
 
