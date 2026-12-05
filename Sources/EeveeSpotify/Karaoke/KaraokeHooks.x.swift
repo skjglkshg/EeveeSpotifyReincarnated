@@ -133,6 +133,7 @@ class KaraokeStateObservableProbeHook: ClassHook<NSObject> {
         if !karaokeObserverRegistered {
             karaokeObserverRegistered = true
             writeDebugLog("[Karaoke] registering playback observer on SPTEsperantoPlayer via provideStateObservable")
+            MiniPlayerStartupDiagnostics.observeNativePlayer(observable)
             _ = observable.perform(Selector(("addPlayerObserver:")), with: karaokeObserver)
         }
         return observable

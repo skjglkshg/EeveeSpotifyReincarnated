@@ -1,4 +1,5 @@
 import Foundation
+import EeveeSpotifyC
 import Orion
 import UIKit
 import QuartzCore
@@ -19,12 +20,26 @@ enum MiniPlayerStartupDiagnostics {
         }
     }
 
+    static func observeNativePlayer(_ observable: AnyObject) {
+        guard UserDefaults.debugLoggingEnabled,
+              Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "920002054",
+              let player = observable as? NSObject else { return }
+        DispatchQueue.main.async {
+            MiniPlayerEarlyResume.use(player)
+        }
+    }
+
     static func observePlayerState(_ state: AnyObject) {
         guard UserDefaults.debugLoggingEnabled else { return }
         mark("first_player_state_callback")
         guard state.responds(to: Selector(("track"))),
               let track = state.perform(Selector(("track")))?.takeUnretainedValue() as? NSObject,
-              track.responds(to: Selector(("trackTitle"))) else { return }
+              track.responds(to: Selector(("trackTitle"))) else {
+            DispatchQueue.main.async {
+                MiniPlayerEarlyResume.update(canRequestResume: false, playbackStarted: false)
+            }
+            return
+        }
         mark("first_track_available")
         if let title = track.perform(Selector(("trackTitle")))?.takeUnretainedValue() as? String,
            !title.isEmpty {
@@ -228,8 +243,13 @@ private enum MiniPlayerEarlyResume {
     private static var canRequestResume = false
     private static var ended = false
     private static var sent = false
+    private static weak var player: NSObject?
     private static weak var bar: UIView?
     private static weak var quickButton: UIButton?
+
+    static func use(_ player: NSObject) {
+        self.player = player
+    }
 
     static func update(canRequestResume: Bool, playbackStarted: Bool) {
         self.canRequestResume = canRequestResume
@@ -253,8 +273,8 @@ private enum MiniPlayerEarlyResume {
         }
         if quickButton?.superview === window { return }
         quickButton?.removeFromSuperview()
-        guard nativeResumeControl(in: barView) != nil else {
-            MiniPlayerStartupDiagnostics.mark("early_resume_native_control_unavailable")
+        guard let player, EeveeCanRequestNativeResume(player) else {
+            MiniPlayerStartupDiagnostics.mark("early_resume_player_unavailable")
             return
         }
 
@@ -284,30 +304,12 @@ private enum MiniPlayerEarlyResume {
         guard !ended, !sent, canRequestResume,
               UIApplication.shared.applicationState == .active,
               quickButton?.superview === window, let bar, bar.window === window,
-              let (control, event) = nativeResumeControl(in: bar) else { return }
+              let player, EeveeCanRequestNativeResume(player) else { return }
         sent = true
         quickButton?.removeFromSuperview()
-        MiniPlayerStartupDiagnostics.mark("early_resume_native_action_sent")
-        control.sendActions(for: event)
-    }
-
-    private static func nativeResumeControl(in root: UIView) -> (UIControl, UIControl.Event)? {
-        if let control = root as? UIControl, control.isEnabled, !control.isHidden {
-            let className = NSStringFromClass(type(of: control))
-            let isPlayButton = control.accessibilityIdentifier == "now-playing-bar-play-button"
-                || className == "SPTNowPlayingPlayButton" || className == "SPTNowPlayingPlayButtonV2"
-            if isPlayButton {
-                if control.responds(to: Selector(("isPlaying"))),
-                   (control.value(forKey: "isPlaying") as? NSNumber)?.boolValue == true {
-                    return nil
-                }
-                if control.allControlEvents.contains(.touchUpInside) { return (control, .touchUpInside) }
-                if control.allControlEvents.contains(.primaryActionTriggered) { return (control, .primaryActionTriggered) }
-            }
+        MiniPlayerStartupDiagnostics.mark("early_resume_native_request_sent")
+        if !EeveeRequestNativeResume(player) {
+            MiniPlayerStartupDiagnostics.mark("early_resume_native_request_no_response")
         }
-        for child in root.subviews {
-            if let match = nativeResumeControl(in: child) { return match }
-        }
-        return nil
     }
 }
