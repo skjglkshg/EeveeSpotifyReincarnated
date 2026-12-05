@@ -31,6 +31,7 @@ enum MiniPlayerStartupResume {
         guard supportedBuild, NSClassFromString(MiniPlayerStartupBarHook.targetName) != nil else { return }
         _ = startedAt
         MiniPlayerStartupResumeGroup().activate()
+        MiniPlayerStartupAudioRoute.activate()
     }
 
     static func observeNativePlayer(_ observable: AnyObject) {
@@ -48,7 +49,7 @@ enum MiniPlayerStartupResume {
         }
     }
 
-    private static var withinLaunchWindow: Bool {
+    fileprivate static var withinLaunchWindow: Bool {
         ProcessInfo.processInfo.systemUptime - startedAt < launchWindow
     }
 
@@ -85,6 +86,7 @@ enum MiniPlayerStartupResume {
         guard !samplingStarted else { return }
         samplingStarted = true
         MiniPlayerStartupTrace.start(on: view)
+        MiniPlayerStartupAudioRoute.barDidLayOut()
         sampleBar()
     }
 
@@ -574,6 +576,81 @@ private final class MiniPlayerNativeBackdrop {
 
 private final class MiniPlayerStartupTicker: NSObject {
     @objc func tick() { MiniPlayerStartupResume.sampleBar() }
+}
+
+private enum MiniPlayerStartupAudioRoute {
+    private static let eventSourceClass = NSClassFromString("_TtC22Connect_AggregatorImpl25WirelessRouterEventSource")
+    private static let refreshSelector = Selector(("pullWirelessRoutesAvailability"))
+    private static let activeNameSelector = Selector(("activeDeviceName"))
+    private static let changedSelector = Selector(("wirelessActiveDeviceDidChange"))
+    private static weak var manager: NSObject?
+    private static weak var eventSource: NSObject?
+    private static var barLaidOut = false
+    private static var requestedRefresh = false
+    private static var deliveredCurrentRoute = false
+
+    static func activate() {
+        guard eventSourceClass != nil, NSClassFromString(MiniPlayerWirelessRoutesHook.targetName) != nil else { return }
+        MiniPlayerWirelessRoutesGroup().activate()
+    }
+
+    static func observe(_ source: NSObject, manager routes: NSObject) {
+        guard MiniPlayerStartupResume.withinLaunchWindow, let eventSourceClass,
+              source.isKind(of: eventSourceClass) else { return }
+        // Give Spotify time to finish registering the source with its event consumers.
+        DispatchQueue.main.async { [weak source, weak routes] in
+            guard let source, let routes else { return }
+            if manager !== routes || eventSource !== source {
+                requestedRefresh = false
+                deliveredCurrentRoute = false
+            }
+            manager = routes
+            eventSource = source
+            refresh()
+        }
+    }
+
+    static func barDidLayOut() {
+        barLaidOut = true
+        refresh()
+    }
+
+    private static func refresh() {
+        guard MiniPlayerStartupResume.withinLaunchWindow,
+              UIApplication.shared.applicationState != .background,
+              let manager, let eventSource else { return }
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        guard !outputs.isEmpty else { return }
+
+        if !requestedRefresh, manager.responds(to: refreshSelector) {
+            requestedRefresh = true
+            // Let Spotify determine whether the current output should appear in the bar.
+            _ = manager.perform(refreshSelector)
+            writeDebugLog("[MiniPlayerStartup] native_wireless_route_refresh")
+        }
+
+        guard barLaidOut, !deliveredCurrentRoute, manager.responds(to: activeNameSelector),
+              let activeName = manager.perform(activeNameSelector)?.takeUnretainedValue() as? String,
+              !activeName.isEmpty, outputs.contains(where: {
+                  $0.portName.caseInsensitiveCompare(activeName) == .orderedSame
+              }), eventSource.responds(to: changedSelector) else { return }
+        // An unchanged Spotify route can skip notifying recently registered consumers.
+        deliveredCurrentRoute = true
+        _ = eventSource.perform(changedSelector)
+        writeDebugLog("[MiniPlayerStartup] native_wireless_route_republished")
+    }
+}
+
+struct MiniPlayerWirelessRoutesGroup: HookGroup {}
+
+class MiniPlayerWirelessRoutesHook: ClassHook<NSObject> {
+    typealias Group = MiniPlayerWirelessRoutesGroup
+    static let targetName = "_TtC31Connect_WirelessRoutesSwiftImpl21WirelessRoutesManager"
+
+    func addObserver(_ observer: NSObject) {
+        orig.addObserver(observer)
+        MiniPlayerStartupAudioRoute.observe(observer, manager: target)
+    }
 }
 
 struct MiniPlayerStartupResumeGroup: HookGroup {}
