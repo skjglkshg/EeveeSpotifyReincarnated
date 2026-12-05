@@ -1,3 +1,4 @@
+import AVFoundation
 import EeveeSpotifyC
 import Foundation
 import Orion
@@ -83,6 +84,7 @@ enum MiniPlayerStartupResume {
         bar = view
         guard !samplingStarted else { return }
         samplingStarted = true
+        MiniPlayerStartupTrace.start(on: view)
         sampleBar()
     }
 
@@ -388,9 +390,95 @@ enum MiniPlayerStartupResume {
     }
 }
 
+private final class MiniPlayerStartupTrace {
+    private weak var bar: UIView?
+    private weak var gradient: UIView?
+    private var lastBackdrop: String?
+    private var lastRoute: String?
+    private let startedAt = ProcessInfo.processInfo.systemUptime
+
+    static func start(on bar: UIView) {
+        guard UserDefaults.debugLoggingEnabled else { return }
+        let trace = MiniPlayerStartupTrace(bar: bar)
+        DispatchQueue.main.async { trace.sample() }
+    }
+
+    private init(bar: UIView) { self.bar = bar }
+
+    private func sample() {
+        guard let bar, UserDefaults.debugLoggingEnabled else { return }
+        let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
+        guard elapsed < 10 else { return }
+        if let window = bar.window {
+            let stamp = Int(elapsed * 1000)
+            if gradient?.window !== window, let cls = MiniPlayerNativeBackdrop.gradientClass {
+                gradient = window.eeveeFirst(UIView.self) { $0.isKind(of: cls) }
+            }
+            let backdrop = gradient.map { backdropState($0, in: window) } ?? "missing"
+            if backdrop != lastBackdrop {
+                lastBackdrop = backdrop
+                writeDebugLog("[MiniPlayerStartupTrace] +\(stamp)ms backdrop \(backdrop)")
+            }
+            let route = routeState(in: bar)
+            if route != lastRoute {
+                lastRoute = route
+                writeDebugLog("[MiniPlayerStartupTrace] +\(stamp)ms route \(route)")
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { self.sample() }
+    }
+
+    private func backdropState(_ view: UIView, in window: UIWindow) -> String {
+        let rect = view.convert(view.bounds, to: window)
+        let live = view.layer.presentation()
+        let liveRect: CGRect
+        if let live, let root = window.layer.presentation() {
+            liveRect = live.convert(live.bounds, to: root)
+        } else {
+            liveRect = rect
+        }
+        let height = view.constraints.first {
+            $0.isActive && $0.firstItem === view && $0.firstAttribute == .height && $0.secondItem == nil
+        }?.constant ?? -1
+        let layers = [view.layer] + (view.layer.sublayers ?? []).flatMap { layer in
+            [layer] + (layer.sublayers ?? [])
+        }
+        let stops = layers.compactMap { layer -> String? in
+            guard let shade = (layer.presentation() ?? layer) as? CAGradientLayer else { return nil }
+            let locations = (shade.locations ?? []).map { String(format: "%.2f", $0.doubleValue) }.joined(separator: ",")
+            let colors = (shade.colors as? [CGColor] ?? []).map { color -> String in
+                let components = color.components ?? []
+                return components.map { String(format: "%.2f", $0) }.joined(separator: "/")
+            }.joined(separator: ",")
+            return "locations=\(locations) rgba=\(colors) height=\(Int(shade.bounds.height.rounded()))"
+        }.joined(separator: " | ")
+        return String(format: "y=%.1f height=%.1f target=%.1f liveY=%.1f liveHeight=%.1f alpha=%.2f liveAlpha=%.2f hidden=%d ",
+                      rect.minY, rect.height, height, liveRect.minY, liveRect.height,
+                      view.alpha, Double(live?.opacity ?? view.layer.opacity), view.isHidden ? 1 : 0) + stops
+    }
+
+    private func routeState(in bar: UIView) -> String {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        let local = outputs.map { $0.portType.rawValue }.joined(separator: ",")
+        let names = outputs.map(\.portName).filter { !$0.isEmpty }
+        var visible = true
+        var ancestor: UIView? = bar
+        while let view = ancestor {
+            if view.isHidden || view.alpha < 0.01 { visible = false; break }
+            ancestor = view.superview
+        }
+        let matchingLabel = visible && bar.eeveeFirst(UIView.self) { view in
+            guard !view.isHidden, view.alpha > 0.01, !view.bounds.isEmpty else { return false }
+            let values = [(view as? UILabel)?.text, view.accessibilityLabel, view.accessibilityValue].compactMap { $0 }
+            return values.contains { value in names.contains { value.localizedCaseInsensitiveContains($0) } }
+        } != nil
+        return "local=\(local) barVisible=\(visible) outputNameInBar=\(matchingLabel)"
+    }
+}
+
 private final class MiniPlayerNativeBackdrop {
     private static let containerClass = NSClassFromString("_TtC23NavigationUI_TabBarImpl19TabBarContainerImpl")
-    private static let gradientClass = NSClassFromString("_TtC23NavigationUI_TabBarImpl18TabBarGradientView")
+    static let gradientClass = NSClassFromString("_TtC23NavigationUI_TabBarImpl18TabBarGradientView")
     private static let providerSelector = Selector(("spt_contentBottomLayoutGuideProvider"))
     private static let insetSelector = Selector(("scrollIndicatorBottomLayoutGuide"))
     private static var hookedProviderClass: ObjectIdentifier?
