@@ -18,6 +18,7 @@ private let karaokeObserver = EeveeKaraokeObserver()
 // is harmless (extra unused @objc methods, not a conflict).
 @objc final class EeveeKaraokeObserver: NSObject {
     @objc func didChangeState(_ newState: AnyObject) {
+        MiniPlayerStartupDiagnostics.observePlayerState(newState)
         KaraokePlaybackTracker.shared.processStateChange(state: newState)
         DispatchQueue.main.async {
             KaraokeGestureTrigger.shared.attachIfNeeded()
@@ -25,6 +26,7 @@ private let karaokeObserver = EeveeKaraokeObserver()
     }
 
     @objc func player(_ player: AnyObject, stateDidChange newState: AnyObject) {
+        MiniPlayerStartupDiagnostics.observePlayerState(newState)
         KaraokePlaybackTracker.shared.processStateChange(state: newState)
         DispatchQueue.main.async {
             KaraokeGestureTrigger.shared.attachIfNeeded()
@@ -32,6 +34,7 @@ private let karaokeObserver = EeveeKaraokeObserver()
     }
 
     @objc func player(_ player: AnyObject, stateDidChange newState: AnyObject, fromState oldState: AnyObject) {
+        MiniPlayerStartupDiagnostics.observePlayerState(newState)
         KaraokePlaybackTracker.shared.processStateChange(state: newState)
         DispatchQueue.main.async {
             KaraokeGestureTrigger.shared.attachIfNeeded()
@@ -137,6 +140,7 @@ class KaraokeStateObservableProbeHook: ClassHook<NSObject> {
 }
 
 func activateKaraokeHooks() {
+    MiniPlayerStartupDiagnostics.activate()
     _ = LyricsLaunchSource.value
     // Mirrors the same two-name fallback as KaraokePlayerServiceObserverHook
     // above — this is only the startup diagnostic log, but it should report
