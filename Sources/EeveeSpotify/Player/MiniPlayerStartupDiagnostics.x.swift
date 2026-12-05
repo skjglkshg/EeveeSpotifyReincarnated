@@ -29,7 +29,36 @@ enum MiniPlayerStartupDiagnostics {
         if let title = track.perform(Selector(("trackTitle")))?.takeUnretainedValue() as? String,
            !title.isEmpty {
             mark("first_player_track_title_available")
+            recordResumeState(state)
         }
+    }
+
+    private static func recordResumeState(_ state: AnyObject) {
+        guard ProcessInfo.processInfo.systemUptime - startedAt <= 6,
+              let playerState = state as? NSObject else { return }
+
+        func flag(_ key: String) -> String {
+            guard playerState.responds(to: Selector(key)),
+                  let number = playerState.value(forKey: key) as? NSNumber else { return "unknown" }
+            return number.boolValue ? "yes" : "no"
+        }
+
+        func blockedReasons(_ key: String) -> String {
+            let selector = Selector(key)
+            let reasonsSelector = Selector(("disallowResumingReasons"))
+            guard playerState.responds(to: selector),
+                  let restrictions = playerState.perform(selector)?.takeUnretainedValue() as? NSObject,
+                  restrictions.responds(to: reasonsSelector),
+                  let reasons = restrictions.perform(reasonsSelector)?.takeUnretainedValue() as? NSSet else {
+                return "unknown"
+            }
+            return String(reasons.count)
+        }
+
+        mark("resume_state paused=\(flag("isPaused")) playing=\(flag("isPlaying")) " +
+             "loading=\(flag("isLoading")) buffering=\(flag("isBuffering")) " +
+             "track_resume_blocks=\(blockedReasons("restrictions")) " +
+             "context_resume_blocks=\(blockedReasons("contextRestrictions"))")
     }
 
     fileprivate static func mark(_ event: String) {
