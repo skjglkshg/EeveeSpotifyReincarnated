@@ -146,6 +146,7 @@ enum MiniPlayerStartupResume {
                 restoreTranslation()
                 return
             }
+            MiniPlayerStartupOutputSwitcher.prepare(in: bar)
             temporarilyRevealedView = wrapper
             nativeWantsHidden = true
             changingVisibility = true
@@ -194,6 +195,7 @@ enum MiniPlayerStartupResume {
             finish()
             return
         }
+        if canResume { MiniPlayerStartupOutputSwitcher.retry(in: bar) }
         guard let tabs = tabBar(in: window), let top = tabBarTop(tabs, in: window),
               let presented = naturalRect(bar, in: window, presented: true),
               let model = naturalRect(bar, in: window, presented: false),
@@ -576,6 +578,91 @@ private final class MiniPlayerNativeBackdrop {
 
 private final class MiniPlayerStartupTicker: NSObject {
     @objc func tick() { MiniPlayerStartupResume.sampleBar() }
+}
+
+private enum MiniPlayerStartupOutputSwitcher {
+    private static let holderClass = NSClassFromString("_TtC23Connect_EntryPointsImpl37ConnectButtonOutputSwitcherViewHolder")
+    private static let modelClass = NSClassFromString("_TtC23Connect_EntryPointsImpl40ConnectButtonOutputSwitcherViewModelImpl")
+    private static let updateSelector = Selector((
+        "modelDidUpdateConnectToDisconnectedStateWithAudioOutputDeviceName:audioOutputDeviceType:audioOutputConnectionType:"
+    ))
+    private static var retryUntil: TimeInterval = 0
+    private static var nextAttempt: TimeInterval = 0
+
+    static func prepare(in bar: UIView) {
+        retryUntil = ProcessInfo.processInfo.systemUptime + 0.75
+        retry(in: bar)
+    }
+
+    static func retry(in bar: UIView) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard retryUntil > 0, now >= nextAttempt else { return }
+        guard now < retryUntil else {
+            retryUntil = 0
+            writeDebugLog("[MiniPlayerStartup] native_startup_output_switcher_unavailable")
+            return
+        }
+        nextAttempt = now + 0.08
+
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        guard let output = outputs.first(where: { presentation(for: $0.portType) != nil }),
+              let presentation = presentation(for: output.portType), !output.portName.isEmpty else {
+            retryUntil = 0
+            return
+        }
+        guard let holderClass, let modelClass else { return }
+        let holder = bar.eeveeFirst(UIView.self) {
+            ObjectIdentifier(type(of: $0)) == ObjectIdentifier(holderClass)
+        }
+        guard let holder, let model = viewModel(of: holder, holderClass: holderClass),
+              ObjectIdentifier(type(of: model)) == ObjectIdentifier(modelClass) else { return }
+
+        // A single initial update allows the regular Connect callbacks to take over immediately.
+        retryUntil = 0
+        guard isWaitingForOutput(model, modelClass: modelClass),
+              let method = class_getInstanceMethod(modelClass, updateSelector),
+              let encoding = method_getTypeEncoding(method), String(cString: encoding) == "v40@0:8@16Q24Q32" else { return }
+        typealias Update = @convention(c) (NSObject, Selector, NSString, UInt, UInt) -> Void
+        let update = unsafeBitCast(method_getImplementation(method), to: Update.self)
+        UIView.performWithoutAnimation {
+            update(model, updateSelector, output.portName as NSString, presentation.device, presentation.connection)
+        }
+        writeDebugLog("[MiniPlayerStartup] native_startup_output_shown port=\(output.portType.rawValue)")
+    }
+
+    private static func presentation(for port: AVAudioSession.Port) -> (device: UInt, connection: UInt)? {
+        // These are the output switcher's presentation values on Spotify build 920002054.
+        switch port {
+        case .bluetoothA2DP, .bluetoothLE, .bluetoothHFP: return (0, 2)
+        case .airPlay: return (4, 3)
+        case .carAudio: return (12, 4)
+        default: return nil
+        }
+    }
+
+    private static func viewModel(of holder: UIView, holderClass: AnyClass) -> NSObject? {
+        // The verified holder has a class-bound Swift protocol field; its first word is the object.
+        guard let field = class_getInstanceVariable(holderClass, "viewModel") else { return nil }
+        let offset = ivar_getOffset(field)
+        guard offset >= MemoryLayout<UInt>.size,
+              offset + 2 * MemoryLayout<UInt>.size <= class_getInstanceSize(holderClass) else { return nil }
+        return withExtendedLifetime(holder) {
+            let bytes = UnsafeRawPointer(Unmanaged.passUnretained(holder).toOpaque())
+            return bytes.load(fromByteOffset: offset, as: Optional<Unmanaged<NSObject>>.self)?.takeUnretainedValue()
+        }
+    }
+
+    private static func isWaitingForOutput(_ model: NSObject, modelClass: AnyClass) -> Bool {
+        // Only seed the unnamed local state. Connected and connecting states have different tags.
+        guard let field = class_getInstanceVariable(modelClass, "connectionState") else { return false }
+        let offset = ivar_getOffset(field)
+        guard offset == 80, class_getInstanceSize(modelClass) > offset + 40 else { return false }
+        let bytes = UnsafeRawPointer(Unmanaged.passUnretained(model).toOpaque()).advanced(by: offset)
+        let stateTag = bytes.load(fromByteOffset: 40, as: UInt8.self)
+        return stateTag & 0xc0 == 0x40
+            && bytes.load(as: UInt64.self) == 0
+            && bytes.load(fromByteOffset: 8, as: UInt64.self) == 0
+    }
 }
 
 private enum MiniPlayerStartupAudioRoute {
