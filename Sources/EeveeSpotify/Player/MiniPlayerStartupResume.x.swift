@@ -518,8 +518,8 @@ private final class MiniPlayerNativeBackdrop {
               !gradient.isHidden, gradient.alpha > 0, heightConstraint.isActive, barHeight > 0,
               Self.layoutProvider == nil else { return false }
 
-        // Spotify's compact content guide adds eight points to the reduced player height.
-        let inset = Double(barHeight + 8)
+        // Spotify 9.2.0's settled compact layout reserves 16 points beyond the bar's bounds.
+        let inset = Double(barHeight + 16)
         if previousInset == inset, preparedHeight == heightConstraint.constant { return true }
         guard container.responds(to: Self.providerSelector),
               let provider = container.perform(Self.providerSelector)?.takeUnretainedValue() as? NSObject,
