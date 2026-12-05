@@ -15,7 +15,7 @@ enum MiniPlayerStartupResume {
     private static weak var bar: UIView?
     private static weak var temporarilyRevealedView: UIView?
     private static weak var playTarget: UIButton?
-    private static weak var backdrop: GradientView?
+    private static weak var backdrop: MiniPlayerStartupBackdrop?
     private static var displayLink: CADisplayLink?
     private static var appliedTransform: CGAffineTransform?
     private static var changingVisibility = false
@@ -88,14 +88,23 @@ enum MiniPlayerStartupResume {
 
     fileprivate static func sampleBar() {
         guard !finished else { return }
-        guard withinLaunchWindow, let bar, let window = bar.window else {
+        guard let bar, let window = bar.window else {
             finish()
             return
         }
+        if !withinLaunchWindow {
+            guard temporarilyRevealedView != nil else {
+                finish()
+                return
+            }
+            stopDisplayLink()
+            playTarget?.removeFromSuperview()
+            removeBackdrop(fade: true)
+        }
         guard UIApplication.shared.applicationState == .active,
               window.rootViewController?.presentedViewController == nil else {
-            if temporarilyRevealedView != nil { finish() }
-            if !finished { scheduleSample() }
+            removeBackdrop(fade: false)
+            if displayLink == nil { scheduleSample() }
             return
         }
 
@@ -114,7 +123,8 @@ enum MiniPlayerStartupResume {
     }
 
     private static func scheduleSample() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) {
+        let interval = withinLaunchWindow ? 50 : 250
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(interval)) {
             sampleBar()
         }
     }
@@ -130,10 +140,11 @@ enum MiniPlayerStartupResume {
 
         UIView.performWithoutAnimation {
             setTranslation(frame.minY - rect.minY, on: bar, in: window)
-            guard prepareGlass(for: bar), layoutBackdrop(behind: wrapper, and: tabs, frame: frame, in: window) else {
+            guard prepareGlass(for: bar) else {
                 restoreTranslation()
                 return
             }
+            layoutBackdrop(for: bar, above: tabs, in: window)
             temporarilyRevealedView = wrapper
             nativeWantsHidden = true
             changingVisibility = true
@@ -143,7 +154,7 @@ enum MiniPlayerStartupResume {
 
         guard temporarilyRevealedView != nil else { return }
         guard isVisible(bar, in: window, usePresentation: false) else {
-            finish()
+            finish(restoreHidden: true)
             return
         }
 
@@ -189,9 +200,11 @@ enum MiniPlayerStartupResume {
             nativeLayoutReadyLastFrame = false
             return
         }
-        // Spotify unhides the wrapper before its entrance animation places the bar above the tabs.
-        let nativeLayoutReady = !nativeWantsHidden && abs(presented.maxY - model.maxY) <= 2
-            && presented.maxY <= top + 2 && window.bounds.contains(presented)
+        // Spotify can skip the visibility setter when the wrapper is already visible.
+        // In that case, give its startup animation time to finish and use the settled geometry.
+        let nativeLayoutReady = (!nativeWantsHidden || !withinLaunchWindow)
+            && abs(presented.maxY - model.maxY) <= 2 && presented.maxY <= top + 8
+            && window.bounds.insetBy(dx: -2, dy: 0).contains(presented)
         if nativeLayoutReady, nativeLayoutReadyLastFrame {
             finish(handedOff: true)
             return
@@ -201,7 +214,7 @@ enum MiniPlayerStartupResume {
         UIView.performWithoutAnimation {
             setTranslation(frame.minY - presented.minY, on: bar, in: window)
             _ = prepareGlass(for: bar)
-            _ = layoutBackdrop(behind: wrapper, and: tabs, frame: frame, in: window)
+            if withinLaunchWindow { layoutBackdrop(for: bar, above: tabs, in: window) }
         }
     }
 
@@ -241,45 +254,34 @@ enum MiniPlayerStartupResume {
         appliedTransform = nil
     }
 
-    private static func layoutBackdrop(behind bar: UIView, and tabs: UIView, frame: CGRect, in window: UIWindow) -> Bool {
-        var barBranch = bar
-        while let host = barBranch.superview {
-            if let tabBranch = directChild(containing: tabs, in: host) {
-                guard let barIndex = host.subviews.firstIndex(of: barBranch),
-                      let tabIndex = host.subviews.firstIndex(of: tabBranch) else { return false }
-                let shade: GradientView
-                if let backdrop, backdrop.superview === host {
-                    shade = backdrop
-                } else {
-                    backdrop?.removeFromSuperview()
-                    shade = GradientView()
-                    shade.isUserInteractionEnabled = false
-                    shade.accessibilityElementsHidden = true
-                    shade.gradient.colors = [UIColor.clear.cgColor,
-                                             UIColor.black.withAlphaComponent(0.72).cgColor,
-                                             UIColor.black.withAlphaComponent(0.88).cgColor]
-                    shade.gradient.locations = [0, 0.55, 1]
-                    host.insertSubview(shade, belowSubview: host.subviews[min(barIndex, tabIndex)])
-                    backdrop = shade
-                }
-                let top = frame.minY - frame.height * 0.75
-                let rect = CGRect(x: window.bounds.minX, y: top, width: window.bounds.width,
-                                  height: max(0, window.bounds.maxY - top))
-                shade.frame = window.convert(rect, to: host)
-                return true
-            }
-            barBranch = host
+    private static func layoutBackdrop(for bar: UIView, above tabs: UIView, in window: UIWindow) {
+        let body = bar.convert(bar.bounds, to: window)
+        let card: CGRect
+        if #available(iOS 26.0, *), let glassCard = GlassNowPlayingBar.startupCardFrame(in: bar, window: window) {
+            card = glassCard
+        } else {
+            card = body
         }
-        return false
-    }
+        var bottom = tabs.convert(tabs.bounds, to: window).minY
+        if #available(iOS 26.0, *), tabs === GlassTabBar.stock {
+            bottom -= GlassTabBar.extraHeight
+        }
+        let top = max(window.bounds.minY, card.minY - card.height * 0.9)
+        guard bottom > top, !card.isEmpty else { return }
 
-    private static func directChild(containing view: UIView, in host: UIView) -> UIView? {
-        var branch = view
-        while let parent = branch.superview {
-            if parent === host { return branch }
-            branch = parent
+        let shade: MiniPlayerStartupBackdrop
+        if let backdrop, backdrop.superview === window {
+            shade = backdrop
+        } else {
+            backdrop?.removeFromSuperview()
+            shade = MiniPlayerStartupBackdrop(frame: .zero)
+            window.addSubview(shade)
+            backdrop = shade
         }
-        return nil
+        // The window overlay dims the content even when the bar and page share an ancestor.
+        // Its cutout leaves the live glass card and its controls unobscured.
+        let frame = CGRect(x: window.bounds.minX, y: top, width: window.bounds.width, height: bottom - top)
+        shade.update(frame: frame, cutout: card.offsetBy(dx: -frame.minX, dy: -frame.minY))
     }
 
     private static func hiddenBarWrapper(for bar: UIView) -> UIView? {
@@ -367,7 +369,10 @@ enum MiniPlayerStartupResume {
                     writeDebugLog("[MiniPlayerStartup] native_bar_reveal_requested")
                 }
                 nativeWantsHidden = hidden
-                if hidden { return }
+                if hidden {
+                    if withinLaunchWindow { return }
+                    finish()
+                }
             }
             original(target, selector, hidden)
         } as @convention(block) (UIView, Bool) -> Void)
@@ -386,30 +391,72 @@ enum MiniPlayerStartupResume {
         _ = EeveeRequestNativeResume(player)
     }
 
-    private static func finish(handedOff: Bool = false) {
+    private static func stopDisplayLink() {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    private static func removeBackdrop(fade: Bool) {
+        guard let shade = backdrop else { return }
+        backdrop = nil
+        if fade {
+            UIView.animate(withDuration: 0.15, animations: { shade.alpha = 0 }) { _ in
+                shade.removeFromSuperview()
+            }
+        } else {
+            shade.removeFromSuperview()
+        }
+    }
+
+    private static func finish(handedOff: Bool = false, restoreHidden: Bool = false) {
         finished = true
         let view = temporarilyRevealedView
         temporarilyRevealedView = nil
-        displayLink?.invalidate()
-        displayLink = nil
+        stopDisplayLink()
         playTarget?.removeFromSuperview()
         UIView.performWithoutAnimation {
             restoreTranslation()
-            view?.isHidden = nativeWantsHidden
+            if restoreHidden { view?.isHidden = true }
             if let bar, view != nil { _ = prepareGlass(for: bar) }
         }
-        if let shade = backdrop {
-            if handedOff {
-                UIView.animate(withDuration: 0.15, animations: { shade.alpha = 0 }) { _ in
-                    shade.removeFromSuperview()
-                }
-            } else {
-                shade.removeFromSuperview()
-            }
-        }
+        removeBackdrop(fade: handedOff)
         if view != nil {
             writeDebugLog("[MiniPlayerStartup] \(handedOff ? "original_bar_handoff" : "early_bar_ended")")
         }
+    }
+}
+
+private final class MiniPlayerStartupBackdrop: UIView {
+    override class var layerClass: AnyClass { CAGradientLayer.self }
+    private let cutoutMask = CAShapeLayer()
+    private var previousCutout = CGRect.null
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+        let gradient = layer as! CAGradientLayer
+        gradient.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.72).cgColor,
+                           UIColor.black.withAlphaComponent(0.88).cgColor]
+        gradient.locations = [0, 0.55, 1]
+        cutoutMask.fillRule = .evenOdd
+        gradient.mask = cutoutMask
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    func update(frame: CGRect, cutout: CGRect) {
+        guard self.frame != frame || previousCutout != cutout else { return }
+        self.frame = frame
+        previousCutout = cutout
+        let outline = UIBezierPath(rect: bounds)
+        outline.append(UIBezierPath(roundedRect: cutout, cornerRadius: cutout.height / 2))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        cutoutMask.frame = bounds
+        cutoutMask.path = outline.cgPath
+        CATransaction.commit()
     }
 }
 
