@@ -18,7 +18,7 @@ private let karaokeObserver = EeveeKaraokeObserver()
 // is harmless (extra unused @objc methods, not a conflict).
 @objc final class EeveeKaraokeObserver: NSObject {
     @objc func didChangeState(_ newState: AnyObject) {
-        MiniPlayerStartupDiagnostics.observePlayerState(newState)
+        MiniPlayerStartupResume.observePlayerState(newState)
         KaraokePlaybackTracker.shared.processStateChange(state: newState)
         DispatchQueue.main.async {
             KaraokeGestureTrigger.shared.attachIfNeeded()
@@ -26,7 +26,7 @@ private let karaokeObserver = EeveeKaraokeObserver()
     }
 
     @objc func player(_ player: AnyObject, stateDidChange newState: AnyObject) {
-        MiniPlayerStartupDiagnostics.observePlayerState(newState)
+        MiniPlayerStartupResume.observePlayerState(newState)
         KaraokePlaybackTracker.shared.processStateChange(state: newState)
         DispatchQueue.main.async {
             KaraokeGestureTrigger.shared.attachIfNeeded()
@@ -34,7 +34,7 @@ private let karaokeObserver = EeveeKaraokeObserver()
     }
 
     @objc func player(_ player: AnyObject, stateDidChange newState: AnyObject, fromState oldState: AnyObject) {
-        MiniPlayerStartupDiagnostics.observePlayerState(newState)
+        MiniPlayerStartupResume.observePlayerState(newState)
         KaraokePlaybackTracker.shared.processStateChange(state: newState)
         DispatchQueue.main.async {
             KaraokeGestureTrigger.shared.attachIfNeeded()
@@ -133,7 +133,7 @@ class KaraokeStateObservableProbeHook: ClassHook<NSObject> {
         if !karaokeObserverRegistered {
             karaokeObserverRegistered = true
             writeDebugLog("[Karaoke] registering playback observer on SPTEsperantoPlayer via provideStateObservable")
-            MiniPlayerStartupDiagnostics.observeNativePlayer(observable)
+            MiniPlayerStartupResume.observeNativePlayer(observable)
             _ = observable.perform(Selector(("addPlayerObserver:")), with: karaokeObserver)
         }
         return observable
@@ -141,7 +141,7 @@ class KaraokeStateObservableProbeHook: ClassHook<NSObject> {
 }
 
 func activateKaraokeHooks() {
-    MiniPlayerStartupDiagnostics.activate()
+    MiniPlayerStartupResume.activate()
     _ = LyricsLaunchSource.value
     // Mirrors the same two-name fallback as KaraokePlayerServiceObserverHook
     // above — this is only the startup diagnostic log, but it should report
