@@ -15,7 +15,7 @@ enum MiniPlayerStartupResume {
     private static weak var bar: UIView?
     private static weak var temporarilyRevealedView: UIView?
     private static weak var playTarget: UIButton?
-    private static weak var backdrop: MiniPlayerStartupBackdrop?
+    private static var backdrop: MiniPlayerNativeBackdrop?
     private static var displayLink: CADisplayLink?
     private static var appliedTransform: CGAffineTransform?
     private static var changingVisibility = false
@@ -99,11 +99,9 @@ enum MiniPlayerStartupResume {
             }
             stopDisplayLink()
             playTarget?.removeFromSuperview()
-            removeBackdrop(fade: true)
         }
         guard UIApplication.shared.applicationState == .active,
               window.rootViewController?.presentedViewController == nil else {
-            removeBackdrop(fade: false)
             if displayLink == nil { scheduleSample() }
             return
         }
@@ -140,11 +138,10 @@ enum MiniPlayerStartupResume {
 
         UIView.performWithoutAnimation {
             setTranslation(frame.minY - rect.minY, on: bar, in: window)
-            guard prepareGlass(for: bar) else {
+            guard prepareGlass(for: bar), prepareNativeBackdrop(for: bar, tabs: tabs) else {
                 restoreTranslation()
                 return
             }
-            layoutBackdrop(for: bar, above: tabs, in: window)
             temporarilyRevealedView = wrapper
             nativeWantsHidden = true
             changingVisibility = true
@@ -214,7 +211,7 @@ enum MiniPlayerStartupResume {
         UIView.performWithoutAnimation {
             setTranslation(frame.minY - presented.minY, on: bar, in: window)
             _ = prepareGlass(for: bar)
-            if withinLaunchWindow { layoutBackdrop(for: bar, above: tabs, in: window) }
+            _ = prepareNativeBackdrop(for: bar, tabs: tabs)
         }
     }
 
@@ -254,34 +251,10 @@ enum MiniPlayerStartupResume {
         appliedTransform = nil
     }
 
-    private static func layoutBackdrop(for bar: UIView, above tabs: UIView, in window: UIWindow) {
-        let body = bar.convert(bar.bounds, to: window)
-        let card: CGRect
-        if #available(iOS 26.0, *), let glassCard = GlassNowPlayingBar.startupCardFrame(in: bar, window: window) {
-            card = glassCard
-        } else {
-            card = body
-        }
-        var bottom = tabs.convert(tabs.bounds, to: window).minY
-        if #available(iOS 26.0, *), tabs === GlassTabBar.stock {
-            bottom -= GlassTabBar.extraHeight
-        }
-        let top = max(window.bounds.minY, card.minY - card.height * 0.9)
-        guard bottom > top, !card.isEmpty else { return }
-
-        let shade: MiniPlayerStartupBackdrop
-        if let backdrop, backdrop.superview === window {
-            shade = backdrop
-        } else {
-            backdrop?.removeFromSuperview()
-            shade = MiniPlayerStartupBackdrop(frame: .zero)
-            window.addSubview(shade)
-            backdrop = shade
-        }
-        // The window overlay dims the content even when the bar and page share an ancestor.
-        // Its cutout leaves the live glass card and its controls unobscured.
-        let frame = CGRect(x: window.bounds.minX, y: top, width: window.bounds.width, height: bottom - top)
-        shade.update(frame: frame, cutout: card.offsetBy(dx: -frame.minX, dy: -frame.minY))
+    private static func prepareNativeBackdrop(for bar: UIView, tabs: UIView) -> Bool {
+        guard let native = backdrop ?? MiniPlayerNativeBackdrop(tabs: tabs) else { return false }
+        backdrop = native
+        return native.prepare(barHeight: bar.bounds.height)
     }
 
     private static func hiddenBarWrapper(for bar: UIView) -> UIView? {
@@ -396,18 +369,6 @@ enum MiniPlayerStartupResume {
         displayLink = nil
     }
 
-    private static func removeBackdrop(fade: Bool) {
-        guard let shade = backdrop else { return }
-        backdrop = nil
-        if fade {
-            UIView.animate(withDuration: 0.15, animations: { shade.alpha = 0 }) { _ in
-                shade.removeFromSuperview()
-            }
-        } else {
-            shade.removeFromSuperview()
-        }
-    }
-
     private static func finish(handedOff: Bool = false, restoreHidden: Bool = false) {
         finished = true
         let view = temporarilyRevealedView
@@ -418,45 +379,108 @@ enum MiniPlayerStartupResume {
             restoreTranslation()
             if restoreHidden { view?.isHidden = true }
             if let bar, view != nil { _ = prepareGlass(for: bar) }
+            if !handedOff { backdrop?.restore() }
         }
-        removeBackdrop(fade: handedOff)
+        backdrop = nil
         if view != nil {
             writeDebugLog("[MiniPlayerStartup] \(handedOff ? "original_bar_handoff" : "early_bar_ended")")
         }
     }
 }
 
-private final class MiniPlayerStartupBackdrop: UIView {
-    override class var layerClass: AnyClass { CAGradientLayer.self }
-    private let cutoutMask = CAShapeLayer()
-    private var previousCutout = CGRect.null
+private final class MiniPlayerNativeBackdrop {
+    private static let containerClass = NSClassFromString("_TtC23NavigationUI_TabBarImpl19TabBarContainerImpl")
+    private static let gradientClass = NSClassFromString("_TtC23NavigationUI_TabBarImpl18TabBarGradientView")
+    private static let providerSelector = Selector(("spt_contentBottomLayoutGuideProvider"))
+    private static let insetSelector = Selector(("scrollIndicatorBottomLayoutGuide"))
+    private static var hookedProviderClass: ObjectIdentifier?
+    private static weak var layoutProvider: NSObject?
+    private static var startupInset: Double = 0
+    private static var readStartupInset = false
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isOpaque = false
-        isUserInteractionEnabled = false
-        accessibilityElementsHidden = true
-        let gradient = layer as! CAGradientLayer
-        gradient.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.72).cgColor,
-                           UIColor.black.withAlphaComponent(0.88).cgColor]
-        gradient.locations = [0, 0.55, 1]
-        cutoutMask.fillRule = .evenOdd
-        gradient.mask = cutoutMask
+    private weak var container: UIViewController?
+    private weak var gradient: UIView?
+    private weak var heightConstraint: NSLayoutConstraint?
+    private var previousInset: Double?
+    private var preparedHeight: CGFloat?
+
+    init?(tabs: UIView) {
+        guard let containerClass = Self.containerClass, let gradientClass = Self.gradientClass else { return nil }
+        var responder: UIResponder? = tabs
+        while let current = responder {
+            if let owner = current as? UIViewController, owner.isKind(of: containerClass),
+               let root = owner.viewIfLoaded,
+               let gradient = root.eeveeFirst(UIView.self, where: { $0.isKind(of: gradientClass) }),
+               let height = gradient.constraints.first(where: {
+                   $0.isActive && $0.firstItem === gradient && $0.firstAttribute == .height
+                       && $0.secondItem == nil && $0.relation == .equal
+               }) {
+                container = owner
+                self.gradient = gradient
+                heightConstraint = height
+                return
+            }
+            responder = current.next
+        }
+        return nil
     }
 
-    required init?(coder: NSCoder) { return nil }
+    func prepare(barHeight: CGFloat) -> Bool {
+        guard let container, let gradient, let heightConstraint, gradient.window != nil,
+              !gradient.isHidden, gradient.alpha > 0, heightConstraint.isActive, barHeight > 0,
+              Self.layoutProvider == nil else { return false }
 
-    func update(frame: CGRect, cutout: CGRect) {
-        guard self.frame != frame || previousCutout != cutout else { return }
-        self.frame = frame
-        previousCutout = cutout
-        let outline = UIBezierPath(rect: bounds)
-        outline.append(UIBezierPath(roundedRect: cutout, cornerRadius: cutout.height / 2))
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        cutoutMask.frame = bounds
-        cutoutMask.path = outline.cgPath
-        CATransaction.commit()
+        // Spotify's compact content guide adds eight points to the reduced player height.
+        let inset = Double(barHeight + 8)
+        if previousInset == inset, preparedHeight == heightConstraint.constant { return true }
+        guard container.responds(to: Self.providerSelector),
+              let provider = container.perform(Self.providerSelector)?.takeUnretainedValue() as? NSObject,
+              Self.hookInset(on: provider) else { return false }
+
+        // Let Spotify compute and apply the gradient's own constraint. Only this synchronous
+        // update sees the startup inset. Normal layout and scroll indicators keep their value.
+        Self.layoutProvider = provider
+        Self.startupInset = inset
+        Self.readStartupInset = false
+        container.viewSafeAreaInsetsDidChange()
+        Self.layoutProvider = nil
+        guard Self.readStartupInset, heightConstraint.constant > 0 else { return false }
+
+        if preparedHeight == nil {
+            writeDebugLog("[MiniPlayerStartup] native_backdrop_prepared height=\(heightConstraint.constant)")
+        }
+        previousInset = inset
+        preparedHeight = heightConstraint.constant
+        container.viewIfLoaded?.layoutIfNeeded()
+        return true
+    }
+
+    func restore() {
+        guard preparedHeight != nil, let container else { return }
+        container.viewSafeAreaInsetsDidChange()
+    }
+
+    private static func hookInset(on provider: NSObject) -> Bool {
+        let cls: AnyClass = type(of: provider)
+        let identity = ObjectIdentifier(cls)
+        if let hookedProviderClass { return hookedProviderClass == identity }
+        let selector = insetSelector
+        guard let method = class_getInstanceMethod(cls, selector),
+              method_getNumberOfArguments(method) == 2,
+              let encoding = method_getTypeEncoding(method), String(cString: encoding).first == "d" else { return false }
+        typealias Getter = @convention(c) (NSObject, Selector) -> Double
+        let original = unsafeBitCast(method_getImplementation(method), to: Getter.self)
+        let replacement = imp_implementationWithBlock({ (target: NSObject) -> Double in
+            let native = original(target, selector)
+            guard Thread.isMainThread, target === layoutProvider else { return native }
+            readStartupInset = true
+            return max(native, startupInset)
+        } as @convention(block) (NSObject) -> Double)
+        if !class_addMethod(cls, selector, replacement, encoding) {
+            class_replaceMethod(cls, selector, replacement, encoding)
+        }
+        hookedProviderClass = identity
+        return true
     }
 }
 

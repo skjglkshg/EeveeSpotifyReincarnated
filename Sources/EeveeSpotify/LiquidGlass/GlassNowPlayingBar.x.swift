@@ -47,11 +47,6 @@ enum GlassNowPlayingBar {
             && !pane.frame.isEmpty && pane.effect is UIGlassEffect
     }
 
-    static func startupCardFrame(in bar: UIView, window: UIWindow) -> CGRect? {
-        guard let card, card.isDescendant(of: bar) else { return nil }
-        return card.convert(card.bounds, to: window)
-    }
-
     static func style(_ container: UIViewController, startupBar: UIView? = nil) {
         _ = observer
         self.container = container
