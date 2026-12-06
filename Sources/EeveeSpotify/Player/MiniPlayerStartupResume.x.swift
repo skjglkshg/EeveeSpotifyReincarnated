@@ -149,7 +149,7 @@ enum MiniPlayerStartupResume {
                 restoreTranslation()
                 return
             }
-            if let controller { MiniPlayerStableOutput.prepare(in: controller) }
+            MiniPlayerStableOutput.prepare(in: bar, play: originalPlayView(in: bar))
             temporarilyRevealedView = wrapper
             nativeWantsHidden = true
             changingVisibility = true
@@ -630,7 +630,6 @@ private final class MiniPlayerStableOutput {
         }
     }
 
-    private static let contentClass = NSClassFromString(MiniPlayerStartupContentHook.targetName)
     private static let informationClass = NSClassFromString("_TtC18NowPlaying_BarImpl25InformationViewController")
     private static let connectInformationClass = NSClassFromString("_TtC18NowPlaying_BarImpl32ConnectInformationViewController")
     private static let connectButtonClasses = [
@@ -643,12 +642,13 @@ private final class MiniPlayerStableOutput {
     private static var presentation: MiniPlayerStableOutput?
     private static var remotePlayback = false
 
-    private weak var controller: UIViewController?
+    private weak var bar: UIView?
     private let overlay = UIView()
     private let title = UILabel()
     private let outputName = UILabel()
-    private let outputIcon = UILabel()
-    private let captionIcon = UILabel()
+    private let outputIcon = UIImageView()
+    private let captionIcon = UIImageView()
+    private let iconFont: UIFont?
     private let titleColor: UIColor
     private let artistColor: UIColor
     private var renderedTrack: Track?
@@ -664,46 +664,53 @@ private final class MiniPlayerStableOutput {
         presentation?.renderTrack(newTrack)
     }
 
-    static func prepare(in owner: UIViewController) {
+    static func prepare(in bar: UIView, play: UIView?) {
         guard presentation == nil, !remotePlayback, let track, let port = Port.current() else { return }
-        guard let content = owner.children.first(where: { classIs($0, contentClass) }),
-              let host = content.viewIfLoaded,
-              let information = content.children.first(where: { classIs($0, informationClass) })?.viewIfLoaded,
-              let control = host.eeveeFirst(UIView.self, where: { isConnectButton($0) && !$0.isHidden && !$0.bounds.isEmpty }),
-              let font = iconFont(size: 24), let smallerFont = iconFont(size: 12) else {
-            writeDebugLog("[MiniPlayerStartup] stable_output_layout_unavailable")
-            return
-        }
+        let bounds = bar.bounds
+        guard bounds.width >= 200, (35...100).contains(bounds.height) else { return }
 
-        let titleLabel = information.eeveeFirst(UILabel.self) { $0.text == track.title }
-        let titleRect = titleLabel.map { $0.convert($0.bounds, to: host) } ?? information.convert(information.bounds, to: host)
-        let controlRect = control.convert(control.bounds, to: host)
-        guard !titleRect.isEmpty, !controlRect.isEmpty, titleRect.minX + 45 < controlRect.midX,
-              host.bounds.intersects(controlRect) else { return }
+        // Use the same coordinates before and after Spotify creates its Connect controls.
+        let playRect = play.map { $0.convert($0.bounds, to: bar) } ?? .null
+        let playIsLaidOut = !playRect.isEmpty && bounds.contains(CGPoint(x: playRect.midX, y: playRect.midY))
+            && playRect.midX > bounds.midX
+        let playRight = playIsLaidOut ? bounds.maxX - playRect.midX : 32
+        let iconRight = playRight + 44
+        let centerY = playIsLaidOut ? playRect.midY - bounds.midY : 0
+        let titleLabel = bar.eeveeFirst(UILabel.self) { label in
+            let rect = label.convert(label.bounds, to: bar)
+            return label.text == track.title && !rect.isEmpty && bounds.intersects(rect)
+                && rect.minX >= bounds.minX + 35 && rect.minX <= bounds.minX + 100
+        }
+        let left = titleLabel.map { $0.convert($0.bounds, to: bar).minX - bounds.minX }
+            ?? min(max(playRight + 28, 56), 72)
+        guard bounds.width - iconRight - left >= 50 else { return }
 
         let renderer = MiniPlayerStableOutput(
-            controller: content, host: host, titleLabel: titleLabel,
-            textLeft: titleRect.minX - host.bounds.minX,
-            iconRight: host.bounds.maxX - controlRect.midX,
-            iconCenterY: controlRect.midY - host.bounds.midY,
-            font: font, smallerFont: smallerFont
+            host: bar, titleLabel: titleLabel, textLeft: left,
+            iconRight: iconRight, iconCenterY: centerY
         )
         presentation = renderer
         renderer.renderTrack(track)
         renderer.renderPort(port)
+        bar.layoutIfNeeded()
         renderer.maskNativeViews()
-        host.layoutIfNeeded()
-        writeDebugLog("[MiniPlayerStartup] stable_output_installed")
+        writeDebugLog("[MiniPlayerStartup] stable_output_installed anchor=\(playIsLaidOut ? "play" : "bar")")
+    }
+
+    static func barDidLayOut(_ bar: UIView) {
+        guard presentation?.bar === bar else { return }
+        presentation?.maskNativeViews()
     }
 
     static func contentDidLayOut(_ controller: UIViewController) {
-        guard presentation?.controller === controller else { return }
+        guard let bar = presentation?.bar, let view = controller.viewIfLoaded,
+              view.isDescendant(of: bar) else { return }
         presentation?.maskNativeViews()
     }
 
     static func nativeControlDidMove(_ view: UIView) {
-        guard let presentation, let host = presentation.controller?.viewIfLoaded,
-              view.isDescendant(of: host), isNativeControl(view) else { return }
+        guard let presentation, let bar = presentation.bar,
+              view.isDescendant(of: bar), isNativeControl(view) else { return }
         presentation.mask(view)
     }
 
@@ -725,10 +732,10 @@ private final class MiniPlayerStableOutput {
         presentation = nil
     }
 
-    private init(controller: UIViewController, host: UIView, titleLabel: UILabel?,
-                 textLeft: CGFloat, iconRight: CGFloat, iconCenterY: CGFloat,
-                 font: UIFont, smallerFont: UIFont) {
-        self.controller = controller
+    private init(host: UIView, titleLabel: UILabel?,
+                 textLeft: CGFloat, iconRight: CGFloat, iconCenterY: CGFloat) {
+        bar = host
+        iconFont = Self.iconFont(size: 24)
         titleColor = titleLabel?.textColor ?? .white
         artistColor = titleColor.withAlphaComponent(0.70)
         let textFont = titleLabel?.font ?? UIFont(name: "SpotifyMixUI-Regular", size: 14) ?? .systemFont(ofSize: 14)
@@ -737,10 +744,10 @@ private final class MiniPlayerStableOutput {
         outputName.font = UIFont(name: textFont.fontName, size: 11) ?? .systemFont(ofSize: 11)
         outputName.textColor = Self.stockGreen
         outputName.lineBreakMode = .byTruncatingTail
-        captionIcon.font = smallerFont
-        captionIcon.textColor = Self.stockGreen
-        outputIcon.font = font
-        outputIcon.textColor = Self.stockGreen
+        for icon in [captionIcon, outputIcon] {
+            icon.tintColor = Self.stockGreen
+            icon.contentMode = .center
+        }
 
         let caption = UIStackView(arrangedSubviews: [captionIcon, outputName])
         caption.axis = .horizontal
@@ -749,7 +756,7 @@ private final class MiniPlayerStableOutput {
         let labels = UIStackView(arrangedSubviews: [title, caption])
         labels.axis = .vertical
         labels.spacing = 1
-        captionIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
+        captionIcon.translatesAutoresizingMaskIntoConstraints = false
         overlay.frame = host.bounds
         overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         overlay.isUserInteractionEnabled = false
@@ -760,6 +767,10 @@ private final class MiniPlayerStableOutput {
         overlay.addSubview(outputIcon)
         host.addSubview(overlay)
         NSLayoutConstraint.activate([
+            captionIcon.widthAnchor.constraint(equalToConstant: 12),
+            captionIcon.heightAnchor.constraint(equalToConstant: 12),
+            outputIcon.widthAnchor.constraint(equalToConstant: 24),
+            outputIcon.heightAnchor.constraint(equalToConstant: 24),
             labels.leadingAnchor.constraint(equalTo: overlay.leadingAnchor, constant: textLeft),
             labels.centerYAnchor.constraint(equalTo: outputIcon.centerYAnchor),
             labels.trailingAnchor.constraint(equalTo: outputIcon.leadingAnchor, constant: -12),
@@ -807,21 +818,39 @@ private final class MiniPlayerStableOutput {
         renderedPort = port
         UIView.performWithoutAnimation {
             outputName.text = port.name
-            outputIcon.text = port.icon
-            captionIcon.text = port.captionIcon
+            let symbol: String
+            switch port.icon {
+            case "\u{F553}": symbol = "airplay.audio"
+            case "\u{F3D8}": symbol = "car"
+            default: symbol = "headphones"
+            }
+            outputIcon.image = image(port.icon, size: 24, fallback: symbol)
+            captionIcon.image = image(port.captionIcon, size: 12, fallback: symbol)
         }
     }
 
-    private func maskNativeViews() {
-        guard let controller, let host = controller.viewIfLoaded else { return }
-        maskedViews.removeAll { $0.view == nil }
-        for child in controller.children where Self.classIs(child, Self.informationClass)
-            || Self.classIs(child, Self.connectInformationClass) {
-            if let view = child.viewIfLoaded, view.isDescendant(of: host) { mask(view) }
+    private func image(_ glyph: String, size: CGFloat, fallback: String) -> UIImage? {
+        guard let iconFont else {
+            return UIImage(systemName: fallback, withConfiguration: UIImage.SymbolConfiguration(pointSize: size))
         }
-        maskNativeControls(in: host)
-        if overlay.superview === host, host.subviews.last !== overlay {
-            host.bringSubviewToFront(overlay)
+        let canvas = CGSize(width: size, height: size)
+        let attributes: [NSAttributedString.Key: Any] = [.font: iconFont.withSize(size)]
+        let string = glyph as NSString
+        let dimensions = string.size(withAttributes: attributes)
+        return UIGraphicsImageRenderer(size: canvas).image { _ in
+            string.draw(at: CGPoint(x: (size - dimensions.width) / 2, y: (size - dimensions.height) / 2),
+                        withAttributes: attributes)
+        }.withRenderingMode(.alwaysTemplate)
+    }
+
+    private func maskNativeViews() {
+        guard let bar else { return }
+        maskedViews.removeAll { $0.view == nil }
+        for view in bar.subviews where view !== overlay {
+            maskNativeControls(in: view)
+        }
+        if overlay.superview === bar, bar.subviews.last !== overlay {
+            bar.bringSubviewToFront(overlay)
         }
     }
 
@@ -830,9 +859,22 @@ private final class MiniPlayerStableOutput {
             mask(view)
             return
         }
-        for child in view.subviews where child !== overlay {
-            maskNativeControls(in: child)
+        if let controller = view.next as? UIViewController, controller.viewIfLoaded === view,
+           Self.classIs(controller, Self.informationClass) || Self.classIs(controller, Self.connectInformationClass) {
+            mask(view)
+            return
         }
+        if let label = view as? UILabel, let track = renderedTrack, let text = label.text,
+           let bar, let titleRegion = title.superview {
+            let center = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: bar)
+            let region = titleRegion.convert(titleRegion.bounds, to: bar).insetBy(dx: -4, dy: -8)
+            if region.contains(center), text == track.title || text == track.artist || text == renderedPort?.name
+                || text.hasPrefix(track.title + " • ") || text.hasPrefix(track.title + " · ") {
+                mask(view)
+                return
+            }
+        }
+        for child in view.subviews { maskNativeControls(in: child) }
     }
 
     private func mask(_ view: UIView) {
@@ -957,6 +999,7 @@ class MiniPlayerStartupBarHook: ClassHook<UIViewController> {
         orig.viewDidLayoutSubviews()
         guard let view = target.viewIfLoaded, view.window != nil, !view.bounds.isEmpty else { return }
         MiniPlayerStartupResume.observeBar(target, view: view)
+        MiniPlayerStableOutput.barDidLayOut(view)
     }
 
     func viewDidAppear(_ animated: Bool) {
