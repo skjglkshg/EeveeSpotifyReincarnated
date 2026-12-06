@@ -828,13 +828,13 @@ private final class MiniPlayerStableOutput {
 
     static func barDidLayOut(_ bar: UIView) {
         guard presentation?.bar === bar else { return }
-        presentation?.maskNativeViews()
+        presentation?.refreshPresentation()
     }
 
     static func contentDidLayOut(_ controller: UIViewController) {
         guard let bar = presentation?.bar, let view = controller.viewIfLoaded,
               view.isDescendant(of: bar) else { return }
-        presentation?.maskNativeViews()
+        presentation?.refreshPresentation()
     }
 
     static func nativeControlDidMove(_ view: UIView) {
@@ -864,8 +864,9 @@ private final class MiniPlayerStableOutput {
     }
 
     private static func stop() {
-        presentation?.restoreNativeViews()
+        let previous = presentation
         presentation = nil
+        previous?.restoreNativeViews()
     }
 
     private init(host: UIView, titleLabel: UILabel?,
@@ -960,10 +961,9 @@ private final class MiniPlayerStableOutput {
             caption.isHidden = port == nil
             outputIcon.isHidden = port == nil || Self.hideConnectButton
             guard let port else {
-                // Spotify owns the local device button. Keep the visible track information
-                // until the bar is replaced, including while its native labels catch up.
                 restoreMasks(where: Self.isNativeControl)
-                bar?.layoutIfNeeded()
+                bar?.setNeedsLayout()
+                refreshPresentation()
                 writeDebugLog("[MiniPlayerStartup] stable_output_local")
                 return
             }
@@ -992,6 +992,42 @@ private final class MiniPlayerStableOutput {
             string.draw(at: CGPoint(x: (size - dimensions.width) / 2, y: (size - dimensions.height) / 2),
                         withAttributes: attributes)
         }.withRenderingMode(.alwaysTemplate)
+    }
+
+    private func refreshPresentation() {
+        guard Self.presentation === self else { return }
+        if renderedPort == nil, nativeTrackLabelsAreReady() {
+            Self.stop()
+            writeDebugLog("[MiniPlayerStartup] stable_output_local_handoff")
+        } else {
+            maskNativeViews()
+        }
+    }
+
+    private func nativeTrackLabelsAreReady() -> Bool {
+        guard let bar, bar.window != nil, let track = renderedTrack else { return false }
+
+        func label(for text: String) -> UILabel? {
+            bar.eeveeFirst(UILabel.self) { label in
+                guard !label.isDescendant(of: overlay), label.text == text else { return false }
+                let frame = label.convert(label.bounds, to: bar)
+                guard !frame.isEmpty, frame.intersects(bar.bounds) else { return false }
+
+                // Ignore our temporary layer masks when checking the native layout.
+                var ancestor: UIView? = label
+                while let view = ancestor, view !== bar {
+                    guard !view.isHidden, view.alpha > 0.01 else { return false }
+                    ancestor = view.superview
+                }
+                return ancestor === bar
+            }
+        }
+
+        guard let nativeTitle = label(for: track.title) else { return false }
+        guard !track.artist.isEmpty else { return true }
+        guard let nativeArtist = label(for: track.artist), nativeArtist !== nativeTitle else { return false }
+        return nativeArtist.convert(nativeArtist.bounds, to: bar).midY
+            > nativeTitle.convert(nativeTitle.bounds, to: bar).midY
     }
 
     private func maskNativeViews() {
