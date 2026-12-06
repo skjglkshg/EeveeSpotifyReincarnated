@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreText
+import Darwin
 import EeveeSpotifyC
 import Foundation
 import Orion
@@ -33,7 +34,10 @@ enum MiniPlayerStartupResume {
         _ = startedAt
         MiniPlayerStartupResumeGroup().activate()
         MiniPlayerStableOutputHooks().activate()
-        if UserDefaults.debugLoggingEnabled { MiniPlayerConnectTapTraceHooks().activate() }
+        if UserDefaults.debugLoggingEnabled {
+            MiniPlayerConnectTapTraceHooks().activate()
+            MiniPlayerDevicePickerTrace.activate()
+        }
     }
 
     static func observeNativePlayer(_ observable: AnyObject) {
@@ -419,7 +423,7 @@ private final class MiniPlayerStartupTrace {
         guard UserDefaults.debugLoggingEnabled else { return }
         let trace = MiniPlayerStartupTrace(bar: bar)
         active = trace
-        writeDebugLog("[MiniPlayerStartupTrace] connect_timeline version=2")
+        writeDebugLog("[MiniPlayerStartupTrace] connect_timeline version=3")
         DispatchQueue.main.async { trace.sample() }
     }
 
@@ -1147,6 +1151,89 @@ private final class MiniPlayerStableOutput {
 struct MiniPlayerStableOutputHooks: HookGroup {}
 
 struct MiniPlayerConnectTapTraceHooks: HookGroup {}
+
+private enum MiniPlayerDevicePickerTrace {
+    private static let startedAt = ProcessInfo.processInfo.systemUptime
+    private static let registration = Selector(("_setClosuresWithTransferPlayback:pullPlaybackToThisDevice:presentDevicePicker:dismissDevicePicker:"))
+    private static let presentation = Selector(("presentDevicePickerWithInteractionIdentifier:completion:"))
+    private static let dispatcher = Selector(("_setLatestLinkDispatcher:"))
+
+    static func activate() {
+        _ = startedAt
+        guard let cls = NSClassFromString(MiniPlayerDevicePickerManagerHook.targetName),
+              matches(registration, in: cls, encoding: "v48@0:8@?16@?24@?32@?40"),
+              matches(presentation, in: cls, encoding: "v32@0:8@16@?24"),
+              matches(dispatcher, in: cls, encoding: "v24@0:8@16") else {
+            writeDebugLog("[MiniPlayerDevicePicker] hooks_unavailable")
+            return
+        }
+        MiniPlayerDevicePickerTraceHooks().activate()
+        writeDebugLog("[MiniPlayerDevicePicker] hooks_installed")
+    }
+
+    private static func matches(_ selector: Selector, in cls: AnyClass, encoding: String) -> Bool {
+        guard let method = class_getInstanceMethod(cls, selector),
+              let type = method_getTypeEncoding(method) else { return false }
+        return String(cString: type) == encoding
+    }
+
+    private static func registrationState(_ manager: NSObject) -> String {
+        // The arm64 binary reads the first word of the optional Swift closure at offset 48.
+        let cls: AnyClass = type(of: manager)
+        guard let field = class_getInstanceVariable(cls, "presentDevicePicker"),
+              ivar_getOffset(field) == 48, class_getInstanceSize(cls) >= 64 else { return "unknown" }
+        let raw = UnsafeRawPointer(Unmanaged.passUnretained(manager).toOpaque())
+        return raw.load(fromByteOffset: 48, as: UInt.self) == 0 ? "missing" : "registered"
+    }
+
+    private static func callerOffsets() -> String {
+        guard let executable = Bundle.main.executableURL?.lastPathComponent else { return "unknown" }
+        let offsets = Thread.callStackReturnAddresses.compactMap { number -> String? in
+            guard let address = UnsafeRawPointer(bitPattern: number.uintValue) else { return nil }
+            var info = Dl_info()
+            guard dladdr(address, &info) != 0, let path = info.dli_fname, let base = info.dli_fbase,
+                  String(cString: path).split(separator: "/").last == executable[...] else { return nil }
+            return String(UInt(bitPattern: address) - UInt(bitPattern: base), radix: 16)
+        }
+        return offsets.prefix(12).joined(separator: ",")
+    }
+
+    static func record(_ event: String, manager: NSObject, includeCaller: Bool = false) {
+        let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
+        guard elapsed < 25, UserDefaults.debugLoggingEnabled else { return }
+        let details = "\(event) manager=\(ObjectIdentifier(manager).hashValue) picker=\(registrationState(manager))"
+        let caller = includeCaller ? " spotify_callers=\(callerOffsets())" : ""
+        writeDebugLog("[MiniPlayerDevicePicker] +\(Int(elapsed * 1000))ms \(details)\(caller)")
+    }
+}
+
+struct MiniPlayerDevicePickerTraceHooks: HookGroup {}
+
+class MiniPlayerDevicePickerManagerHook: ClassHook<NSObject> {
+    typealias Group = MiniPlayerDevicePickerTraceHooks
+    static let targetName = "_TtC35Connect_DevicePickerIntegrationImpl20CommonActionsManager"
+
+    // These opaque block arguments pass through to Spotify unmodified.
+    @objc(_setClosuresWithTransferPlayback:pullPlaybackToThisDevice:presentDevicePicker:dismissDevicePicker:)
+    func registerActions(_ transfer: AnyObject?, pull: AnyObject?, present: AnyObject?, dismiss: AnyObject?) {
+        MiniPlayerDevicePickerTrace.record("register_begin has_picker_argument=\(present != nil)",
+                                           manager: target, includeCaller: true)
+        orig.registerActions(transfer, pull: pull, present: present, dismiss: dismiss)
+        MiniPlayerDevicePickerTrace.record("register_return", manager: target)
+    }
+
+    @objc(presentDevicePickerWithInteractionIdentifier:completion:)
+    func presentPicker(_ interaction: AnyObject?, completion: AnyObject?) {
+        MiniPlayerDevicePickerTrace.record("picker_request", manager: target)
+        orig.presentPicker(interaction, completion: completion)
+    }
+
+    @objc(_setLatestLinkDispatcher:)
+    func setLatestLinkDispatcher(_ dispatcher: AnyObject?) {
+        orig.setLatestLinkDispatcher(dispatcher)
+        MiniPlayerDevicePickerTrace.record("dispatcher_updated available=\(dispatcher != nil)", manager: target, includeCaller: true)
+    }
+}
 
 class MiniPlayerConnectTouchHook: ClassHook<UIWindow> {
     typealias Group = MiniPlayerConnectTapTraceHooks
