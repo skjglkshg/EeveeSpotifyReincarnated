@@ -423,7 +423,7 @@ private final class MiniPlayerStartupTrace {
         guard UserDefaults.debugLoggingEnabled else { return }
         let trace = MiniPlayerStartupTrace(bar: bar)
         active = trace
-        writeDebugLog("[MiniPlayerStartupTrace] connect_timeline version=3")
+        writeDebugLog("[MiniPlayerStartupTrace] connect_timeline version=4")
         DispatchQueue.main.async { trace.sample() }
     }
 
@@ -1158,32 +1158,63 @@ private enum MiniPlayerDevicePickerTrace {
     private static let presentation = Selector(("presentDevicePickerWithInteractionIdentifier:completion:"))
     private static let dispatcher = Selector(("_setLatestLinkDispatcher:"))
 
+    private typealias Register = @convention(c) (UnsafeRawPointer, Selector, UnsafeRawPointer?, UnsafeRawPointer?, UnsafeRawPointer?, UnsafeRawPointer?) -> Void
+    private typealias Present = @convention(c) (UnsafeRawPointer, Selector, UnsafeRawPointer?, UnsafeRawPointer?) -> Void
+    private typealias SetDispatcher = @convention(c) (UnsafeRawPointer, Selector, UnsafeRawPointer?) -> Void
+    private static var pickerOffset: Int?
+
     static func activate() {
         _ = startedAt
-        guard let cls = NSClassFromString(MiniPlayerDevicePickerManagerHook.targetName),
-              matches(registration, in: cls, encoding: "v48@0:8@?16@?24@?32@?40"),
-              matches(presentation, in: cls, encoding: "v32@0:8@16@?24"),
-              matches(dispatcher, in: cls, encoding: "v24@0:8@16") else {
-            writeDebugLog("[MiniPlayerDevicePicker] hooks_unavailable")
+        let name = "_TtC35Connect_DevicePickerIntegrationImpl20CommonActionsManager"
+        guard let cls = NSClassFromString(name) else {
+            writeDebugLog("[MiniPlayerDevicePicker] hooks_unavailable class=missing")
             return
         }
-        MiniPlayerDevicePickerTraceHooks().activate()
-        writeDebugLog("[MiniPlayerDevicePicker] hooks_installed")
+        guard let registerMethod = checkedMethod(registration, in: cls, encoding: "v48@0:8@?16@?24@?32@?40"),
+              let presentMethod = checkedMethod(presentation, in: cls, encoding: "v32@0:8@16@?24"),
+              let dispatcherMethod = checkedMethod(dispatcher, in: cls, encoding: "v24@0:8@16") else { return }
+
+        // Spotify 9.2.0 reads the first word of its optional Swift closure at offset 48.
+        if let field = class_getInstanceVariable(cls, "presentDevicePicker"),
+           ivar_getOffset(field) == 48, class_getInstanceSize(cls) >= 64 {
+            pickerOffset = 48
+        }
+
+        // This Swift class has Objective-C entry points but does not inherit NSObject.
+        // Forward the receiver and opaque arguments without bridging or retaining them.
+        let originalRegister = unsafeBitCast(method_getImplementation(registerMethod), to: Register.self)
+        let register: @convention(block) (UnsafeRawPointer, UnsafeRawPointer?, UnsafeRawPointer?, UnsafeRawPointer?, UnsafeRawPointer?) -> Void = {
+            receiver, transfer, pull, present, dismiss in
+            record("register_begin has_picker_argument=\(present != nil)", manager: receiver, includeCaller: true)
+            originalRegister(receiver, registration, transfer, pull, present, dismiss)
+            record("register_return", manager: receiver)
+        }
+        let originalPresent = unsafeBitCast(method_getImplementation(presentMethod), to: Present.self)
+        let present: @convention(block) (UnsafeRawPointer, UnsafeRawPointer?, UnsafeRawPointer?) -> Void = {
+            receiver, interaction, completion in
+            record("picker_request", manager: receiver)
+            originalPresent(receiver, presentation, interaction, completion)
+        }
+        let originalDispatcher = unsafeBitCast(method_getImplementation(dispatcherMethod), to: SetDispatcher.self)
+        let setDispatcher: @convention(block) (UnsafeRawPointer, UnsafeRawPointer?) -> Void = { receiver, linkDispatcher in
+            originalDispatcher(receiver, dispatcher, linkDispatcher)
+            record("dispatcher_updated available=\(linkDispatcher != nil)", manager: receiver, includeCaller: true)
+        }
+
+        method_setImplementation(registerMethod, imp_implementationWithBlock(register))
+        method_setImplementation(presentMethod, imp_implementationWithBlock(present))
+        method_setImplementation(dispatcherMethod, imp_implementationWithBlock(setDispatcher))
+        writeDebugLog("[MiniPlayerDevicePicker] hooks_installed picker_offset_verified=\(pickerOffset != nil)")
     }
 
-    private static func matches(_ selector: Selector, in cls: AnyClass, encoding: String) -> Bool {
-        guard let method = class_getInstanceMethod(cls, selector),
-              let type = method_getTypeEncoding(method) else { return false }
-        return String(cString: type) == encoding
-    }
-
-    private static func registrationState(_ manager: NSObject) -> String {
-        // The arm64 binary reads the first word of the optional Swift closure at offset 48.
-        let cls: AnyClass = type(of: manager)
-        guard let field = class_getInstanceVariable(cls, "presentDevicePicker"),
-              ivar_getOffset(field) == 48, class_getInstanceSize(cls) >= 64 else { return "unknown" }
-        let raw = UnsafeRawPointer(Unmanaged.passUnretained(manager).toOpaque())
-        return raw.load(fromByteOffset: 48, as: UInt.self) == 0 ? "missing" : "registered"
+    private static func checkedMethod(_ selector: Selector, in cls: AnyClass, encoding: String) -> Method? {
+        let method = class_getInstanceMethod(cls, selector)
+        let actual = method.flatMap { method_getTypeEncoding($0) }.map { String(cString: $0) } ?? "missing"
+        guard actual == encoding, class_getSuperclass(cls).flatMap({ class_getInstanceMethod($0, selector) }) != method else {
+            writeDebugLog("[MiniPlayerDevicePicker] hooks_unavailable selector=\(NSStringFromSelector(selector)) encoding=\(actual)")
+            return nil
+        }
+        return method
     }
 
     private static func callerOffsets() -> String {
@@ -1198,40 +1229,13 @@ private enum MiniPlayerDevicePickerTrace {
         return offsets.prefix(12).joined(separator: ",")
     }
 
-    static func record(_ event: String, manager: NSObject, includeCaller: Bool = false) {
+    private static func record(_ event: String, manager: UnsafeRawPointer, includeCaller: Bool = false) {
         let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
         guard elapsed < 25, UserDefaults.debugLoggingEnabled else { return }
-        let details = "\(event) manager=\(ObjectIdentifier(manager).hashValue) picker=\(registrationState(manager))"
+        let state = pickerOffset.map { manager.load(fromByteOffset: $0, as: UInt.self) == 0 ? "missing" : "registered" } ?? "unknown"
+        let details = "\(event) manager=\(UInt(bitPattern: manager).hashValue) picker=\(state)"
         let caller = includeCaller ? " spotify_callers=\(callerOffsets())" : ""
         writeDebugLog("[MiniPlayerDevicePicker] +\(Int(elapsed * 1000))ms \(details)\(caller)")
-    }
-}
-
-struct MiniPlayerDevicePickerTraceHooks: HookGroup {}
-
-class MiniPlayerDevicePickerManagerHook: ClassHook<NSObject> {
-    typealias Group = MiniPlayerDevicePickerTraceHooks
-    static let targetName = "_TtC35Connect_DevicePickerIntegrationImpl20CommonActionsManager"
-
-    // These opaque block arguments pass through to Spotify unmodified.
-    @objc(_setClosuresWithTransferPlayback:pullPlaybackToThisDevice:presentDevicePicker:dismissDevicePicker:)
-    func registerActions(_ transfer: AnyObject?, pull: AnyObject?, present: AnyObject?, dismiss: AnyObject?) {
-        MiniPlayerDevicePickerTrace.record("register_begin has_picker_argument=\(present != nil)",
-                                           manager: target, includeCaller: true)
-        orig.registerActions(transfer, pull: pull, present: present, dismiss: dismiss)
-        MiniPlayerDevicePickerTrace.record("register_return", manager: target)
-    }
-
-    @objc(presentDevicePickerWithInteractionIdentifier:completion:)
-    func presentPicker(_ interaction: AnyObject?, completion: AnyObject?) {
-        MiniPlayerDevicePickerTrace.record("picker_request", manager: target)
-        orig.presentPicker(interaction, completion: completion)
-    }
-
-    @objc(_setLatestLinkDispatcher:)
-    func setLatestLinkDispatcher(_ dispatcher: AnyObject?) {
-        orig.setLatestLinkDispatcher(dispatcher)
-        MiniPlayerDevicePickerTrace.record("dispatcher_updated available=\(dispatcher != nil)", manager: target, includeCaller: true)
     }
 }
 
