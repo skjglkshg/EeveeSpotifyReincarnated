@@ -410,14 +410,16 @@ private final class MiniPlayerStartupTrace {
     private var lastBackdrop: String?
     private var lastRoute: String?
     private var lastConnectButton: String?
+    private var lastActionBinding: String?
     private var tapNumber = 0
-    private var connectTap: ConnectTap?
+    private var pendingTaps: [ConnectTap] = []
     private let startedAt = ProcessInfo.processInfo.systemUptime
 
     static func start(on bar: UIView) {
         guard UserDefaults.debugLoggingEnabled else { return }
         let trace = MiniPlayerStartupTrace(bar: bar)
         active = trace
+        writeDebugLog("[MiniPlayerStartupTrace] connect_timeline version=2")
         DispatchQueue.main.async { trace.sample() }
     }
 
@@ -431,33 +433,63 @@ private final class MiniPlayerStartupTrace {
                   $0.phase == .ended && button.bounds.contains($0.location(in: button))
               }) else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        guard now - trace.startedAt < 10 else { return }
+        guard now - trace.startedAt < 15 else { return }
 
         trace.tapNumber += 1
         let shown = trace.presentedController(in: window)
         let tap = ConnectTap(number: trace.tapNumber, time: now,
                              previousPresentation: shown.map { ObjectIdentifier($0) })
-        trace.connectTap = tap
+        trace.pendingTaps.append(tap)
         let hit = touch.view
         let hitType = hit.map { NSStringFromClass(type(of: $0)) } ?? "none"
         let hitButton = hit?.isDescendant(of: button) == true
         let stamp = Int((now - trace.startedAt) * 1000)
-        writeDebugLog("[MiniPlayerStartupTrace] +\(stamp)ms connect_tap #\(tap.number) hit_button=\(hitButton) hit_type=\(hitType) \(MiniPlayerStableOutput.nativeButtonState(in: bar))")
+        writeDebugLog("[MiniPlayerStartupTrace] +\(stamp)ms connect_tap #\(tap.number) hit_button=\(hitButton) hit_type=\(hitType) \(MiniPlayerStableOutput.nativeButtonState(in: bar)) binding=\(trace.actionBinding(in: bar))")
     }
 
-    fileprivate static func observeAction(_ action: Selector, from sender: Any?, handled: Bool) {
-        guard let trace = active, let tap = trace.connectTap, UserDefaults.debugLoggingEnabled,
+    fileprivate static func actionTap(from sender: Any?) -> Int? {
+        guard let trace = active, let tap = trace.pendingTaps.last, UserDefaults.debugLoggingEnabled,
               let bar = trace.bar, let sender = sender as? UIView, sender.isDescendant(of: bar),
               let button = MiniPlayerStableOutput.nativeOutputButton(in: bar),
-              sender.isDescendant(of: button) || button.isDescendant(of: sender) else { return }
+              sender.isDescendant(of: button) || button.isDescendant(of: sender) else { return nil }
+        return tap.number
+    }
+
+    fileprivate static func observeAction(tap: Int, action: Selector, receiver: Any?, stage: String) {
+        let receiverType = (receiver as? NSObject).map { NSStringFromClass(type(of: $0)) } ?? "responder_chain"
+        logConnect("connect_tap #\(tap) action=\(NSStringFromSelector(action)) receiver=\(receiverType) \(stage)")
+    }
+
+    fileprivate static func observePresentation(from presenter: UIViewController, to destination: UIViewController) {
+        guard let trace = active, let tap = trace.pendingTaps.last,
+              let window = trace.bar?.window, presenter.viewIfLoaded?.window === window else { return }
+        logConnect("connect_tap #\(tap.number) present_requested presenter=\(NSStringFromClass(type(of: presenter))) destination=\(NSStringFromClass(type(of: destination)))")
+    }
+
+    fileprivate static func logConnect(_ event: @autoclosure () -> String) {
+        guard let trace = active, UserDefaults.debugLoggingEnabled else { return }
         let stamp = Int((ProcessInfo.processInfo.systemUptime - trace.startedAt) * 1000)
-        writeDebugLog("[MiniPlayerStartupTrace] +\(stamp)ms connect_tap #\(tap.number) action=\(NSStringFromSelector(action)) handled=\(handled)")
+        writeDebugLog("[MiniPlayerStartupTrace] +\(stamp)ms \(event())")
+    }
+
+    private func actionBinding(in bar: UIView) -> String {
+        guard let view = MiniPlayerStableOutput.nativeOutputButton(in: bar) else { return "no_button" }
+        guard let control = (view as? UIControl) ?? view.eeveeFirst(UIControl.self, where: { _ in true }) else {
+            return "no_control"
+        }
+        let bindings = control.allTargets.compactMap { item -> String? in
+            guard let receiver = item.base as? NSObject,
+                  let actions = control.actions(forTarget: receiver, forControlEvent: .touchUpInside),
+                  !actions.isEmpty else { return nil }
+            return "\(NSStringFromClass(type(of: receiver))).\(actions.sorted().joined(separator: ","))"
+        }
+        return bindings.isEmpty ? "no_touch_up_target" : bindings.sorted().joined(separator: "|")
     }
 
     private func sample() {
         guard let bar, UserDefaults.debugLoggingEnabled else { return }
         let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
-        guard elapsed < 10 || connectTap != nil else { return }
+        guard elapsed < 15 || !pendingTaps.isEmpty else { return }
         if let window = bar.window {
             let stamp = Int(elapsed * 1000)
             sampleConnectPresentation(in: window, stamp: stamp)
@@ -479,21 +511,29 @@ private final class MiniPlayerStartupTrace {
                 lastConnectButton = connectButton
                 writeDebugLog("[MiniPlayerStartupTrace] +\(stamp)ms connect_button \(connectButton)")
             }
-        } else if elapsed >= 10 {
-            connectTap = nil
+            let binding = actionBinding(in: bar)
+            if binding != lastActionBinding {
+                lastActionBinding = binding
+                writeDebugLog("[MiniPlayerStartupTrace] +\(stamp)ms connect_action_binding \(binding)")
+            }
+        } else if elapsed >= 15 {
+            pendingTaps.removeAll()
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { self.sample() }
     }
 
     private func sampleConnectPresentation(in window: UIWindow, stamp: Int) {
-        guard let tap = connectTap else { return }
-        if let shown = presentedController(in: window), ObjectIdentifier(shown) != tap.previousPresentation {
-            writeDebugLog("[MiniPlayerStartupTrace] +\(stamp)ms connect_tap #\(tap.number) presented=\(NSStringFromClass(type(of: shown)))")
-        } else {
-            guard ProcessInfo.processInfo.systemUptime - tap.time >= 1 else { return }
-            writeDebugLog("[MiniPlayerStartupTrace] +\(stamp)ms connect_tap #\(tap.number) no_presentation_within_1s")
+        guard let latest = pendingTaps.last else { return }
+        if let shown = presentedController(in: window), ObjectIdentifier(shown) != latest.previousPresentation {
+            writeDebugLog("[MiniPlayerStartupTrace] +\(stamp)ms connect_tap #\(latest.number) presented=\(NSStringFromClass(type(of: shown)))")
+            pendingTaps.removeLast()
         }
-        connectTap = nil
+        let now = ProcessInfo.processInfo.systemUptime
+        pendingTaps.removeAll { tap in
+            guard now - tap.time >= 2 else { return false }
+            writeDebugLog("[MiniPlayerStartupTrace] +\(stamp)ms connect_tap #\(tap.number) no_presentation_attributed_within_2s")
+            return true
+        }
     }
 
     private func presentedController(in window: UIWindow) -> UIViewController? {
@@ -1123,9 +1163,21 @@ class MiniPlayerConnectActionHook: ClassHook<UIApplication> {
 
     @objc(sendAction:to:from:forEvent:)
     func sendAction(_ action: Selector, to receiver: Any?, from sender: Any?, for event: UIEvent?) -> Bool {
+        let tap = MiniPlayerStartupTrace.actionTap(from: sender)
+        if let tap { MiniPlayerStartupTrace.observeAction(tap: tap, action: action, receiver: receiver, stage: "begin") }
         let handled = orig.sendAction(action, to: receiver, from: sender, for: event)
-        MiniPlayerStartupTrace.observeAction(action, from: sender, handled: handled)
+        if let tap { MiniPlayerStartupTrace.observeAction(tap: tap, action: action, receiver: receiver, stage: "returned handled=\(handled)") }
         return handled
+    }
+}
+
+class MiniPlayerConnectPresentationHook: ClassHook<UIViewController> {
+    typealias Group = MiniPlayerConnectTapTraceHooks
+
+    @objc(presentViewController:animated:completion:)
+    func present(_ destination: UIViewController, animated: Bool, completion: (() -> Void)?) {
+        MiniPlayerStartupTrace.observePresentation(from: target, to: destination)
+        orig.present(destination, animated: animated, completion: completion)
     }
 }
 
@@ -1176,9 +1228,13 @@ class MiniPlayerStartupConnectIntegrationHook: ClassHook<NSObject> {
     func aggregator(_ aggregator: NSObject, didUpdateActiveConnectEntity entity: NSObject?) {
         orig.aggregator(aggregator, didUpdateActiveConnectEntity: entity)
         if Thread.isMainThread {
+            MiniPlayerStartupTrace.logConnect("connect_entity_callback entity_available=\(entity != nil)")
             MiniPlayerStableOutput.activeEntityDidChange(entity)
         } else {
-            DispatchQueue.main.async { MiniPlayerStableOutput.activeEntityDidChange(entity) }
+            DispatchQueue.main.async {
+                MiniPlayerStartupTrace.logConnect("connect_entity_callback entity_available=\(entity != nil)")
+                MiniPlayerStableOutput.activeEntityDidChange(entity)
+            }
         }
     }
 }
