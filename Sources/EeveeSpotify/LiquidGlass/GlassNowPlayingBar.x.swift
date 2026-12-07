@@ -40,6 +40,13 @@ enum GlassNowPlayingBar {
         options.albumTint ? albumColor?.withAlphaComponent(0.2) : nil
     }
 
+    static func separatePane(for bar: UIView) -> UIVisualEffectView? {
+        guard let card, card.isDescendant(of: bar), let pane,
+              let host = container?.viewIfLoaded, pane.superview === host,
+              !pane.isDescendant(of: bar), pane.window === bar.window else { return nil }
+        return pane
+    }
+
     static func prepareForStartup(_ bar: UIView, in container: UIViewController) -> Bool {
         style(container, startupBar: bar)
         guard let host = container.viewIfLoaded, let card, let pane else { return false }
