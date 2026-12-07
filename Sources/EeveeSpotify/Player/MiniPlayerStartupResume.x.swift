@@ -23,6 +23,7 @@ enum MiniPlayerStartupResume {
     private static var appliedTransform: CGAffineTransform?
     private static var changingVisibility = false
     private static var handingOffPlayerPan = false
+    private static var playerPan: MiniPlayerStartupPan?
     private static var observesNativeVisibility = false
     private static var nativeWantsHidden = true
     private static var nativeLayoutReadyLastFrame = false
@@ -320,7 +321,7 @@ enum MiniPlayerStartupResume {
         return nil
     }
 
-    private static func isVisible(_ view: UIView, in window: UIWindow, usePresentation: Bool = true) -> Bool {
+    fileprivate static func isVisible(_ view: UIView, in window: UIWindow, usePresentation: Bool = true) -> Bool {
         func rect(_ ancestor: UIView) -> CGRect {
             if usePresentation, let layer = ancestor.layer.presentation(), let root = window.layer.presentation() {
                 return layer.convert(layer.bounds, to: root)
@@ -350,6 +351,9 @@ enum MiniPlayerStartupResume {
         typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
         let original = unsafeBitCast(method_getImplementation(method), to: Setter.self)
         let replacement = imp_implementationWithBlock({ (target: UIView, hidden: Bool) in
+            if Thread.isMainThread, !changingVisibility, target === playerPan?.wrapper {
+                playerPan?.observeVisibilityRequest(hidden)
+            }
             if Thread.isMainThread, !changingVisibility, target === temporarilyRevealedView {
                 if nativeWantsHidden && !hidden {
                     writeDebugLog("[MiniPlayerStartup] native_bar_reveal_requested")
@@ -370,7 +374,7 @@ enum MiniPlayerStartupResume {
     }
 
     fileprivate static func beginPlayerPan(_ pan: UIPanGestureRecognizer) -> Bool {
-        guard !finished, !handingOffPlayerPan, temporarilyRevealedView != nil,
+        guard !finished, !handingOffPlayerPan, let wrapper = temporarilyRevealedView,
               pan.state == .began || pan.state == .changed,
               let bar, let window = bar.window, pan.view?.window === window else { return false }
         let translation = pan.translation(in: window)
@@ -387,6 +391,9 @@ enum MiniPlayerStartupResume {
         // Leave the bar in place for Spotify's first transition sample, but let
         // Spotify's visibility requests take effect before that sample is drawn.
         handingOffPlayerPan = true
+        playerPan = MiniPlayerStartupPan(gesture: pan, bar: bar, wrapper: wrapper,
+                                         window: window, restingFrame: frame)
+        playerPan?.record("begin")
         stopDisplayLink()
         playTarget?.removeFromSuperview()
         return true
@@ -396,6 +403,23 @@ enum MiniPlayerStartupResume {
         finish(handedOff: true, refreshGlass: false)
         handingOffPlayerPan = false
         writeDebugLog("[MiniPlayerStartup] original_bar_player_pan_handoff")
+        playerPan?.start()
+    }
+
+    fileprivate static func observePlayerPanEnd(_ gesture: UIPanGestureRecognizer) {
+        guard playerPan?.gesture === gesture else { return }
+        switch gesture.state {
+        case .ended, .cancelled, .failed:
+            endPlayerPan(reason: "gesture_\(gesture.state.rawValue)")
+        default:
+            break
+        }
+    }
+
+    fileprivate static func endPlayerPan(reason: String) {
+        let previous = playerPan
+        playerPan = nil
+        previous?.finish(reason: reason)
     }
 
     private static func requestResume() {
@@ -427,6 +451,132 @@ enum MiniPlayerStartupResume {
         if view != nil {
             writeDebugLog("[MiniPlayerStartup] \(handedOff ? "original_bar_handoff" : "early_bar_ended")")
         }
+    }
+}
+
+private final class MiniPlayerStartupPan: NSObject {
+    weak var gesture: UIPanGestureRecognizer?
+    weak var wrapper: UIView?
+    private weak var bar: UIView?
+    private weak var window: UIWindow?
+    private let restingFrame: CGRect
+    private let startedAt = ProcessInfo.processInfo.systemUptime
+    private let mask = CALayer()
+    private var previousMask: CALayer?
+    private var hasMaskedBar = false
+    private var sourceWasHidden = false
+    private var link: CADisplayLink?
+    private var lastSnapshot: String?
+    private var lastSampleAt: TimeInterval = 0
+
+    init(gesture: UIPanGestureRecognizer, bar: UIView, wrapper: UIView,
+         window: UIWindow, restingFrame: CGRect) {
+        self.gesture = gesture
+        self.bar = bar
+        self.wrapper = wrapper
+        self.window = window
+        self.restingFrame = restingFrame
+    }
+
+    func start() {
+        let link = CADisplayLink(target: self, selector: #selector(tick))
+        self.link = link
+        link.add(to: .main, forMode: .common)
+        tick()
+    }
+
+    func observeVisibilityRequest(_ hidden: Bool) {
+        if hidden { sourceWasHidden = true }
+        record("visibility requested_hidden=\(hidden) source_hidden=\(wrapper?.isHidden ?? true)")
+    }
+
+    @objc private func tick() {
+        guard let gesture, let bar, let window, bar.window === window,
+              UIApplication.shared.applicationState == .active,
+              gesture.state == .began || gesture.state == .changed else {
+            MiniPlayerStartupResume.endPlayerPan(reason: "inactive")
+            return
+        }
+
+        let isVisible = MiniPlayerStartupResume.isVisible(bar, in: window)
+        if !isVisible { sourceWasHidden = true }
+        let frame = visibleFrame(bar, in: window)
+        // Only conceal the original compact bar after Spotify has taken it
+        // out of view and it reappears in the stationary slot during the pan.
+        let returnedToSlot = isVisible && sourceWasHidden
+            && frame.midY >= restingFrame.midY - 8
+            && frame.intersects(window.bounds)
+        if returnedToSlot != hasMaskedBar {
+            setBarMasked(returnedToSlot)
+            record("stationary_source suppressed=\(returnedToSlot) frame=\(NSCoder.string(for: frame))")
+        }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        if UserDefaults.debugLoggingEnabled, now - lastSampleAt >= 0.15 {
+            lastSampleAt = now
+            recordSnapshot(in: window)
+        }
+    }
+
+    func finish(reason: String) {
+        link?.invalidate()
+        link = nil
+        setBarMasked(false)
+        record("end reason=\(reason) source_was_hidden=\(sourceWasHidden)")
+        if UserDefaults.debugLoggingEnabled, let window { recordSnapshot(in: window) }
+    }
+
+    private func setBarMasked(_ masked: Bool) {
+        guard let bar, masked != hasMaskedBar else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if masked {
+            previousMask = bar.layer.mask
+            bar.layer.mask = mask
+        } else {
+            if bar.layer.mask === mask { bar.layer.mask = previousMask }
+            previousMask = nil
+        }
+        CATransaction.commit()
+        hasMaskedBar = masked
+    }
+
+    private func visibleFrame(_ view: UIView, in window: UIWindow) -> CGRect {
+        if let layer = view.layer.presentation(), let root = window.layer.presentation() {
+            return layer.convert(layer.bounds, to: root)
+        }
+        return view.convert(view.bounds, to: window)
+    }
+
+    private func recordSnapshot(in window: UIWindow) {
+        var pending: [UIView] = [window]
+        var candidates: [String] = []
+        while let view = pending.popLast() {
+            let name = NSStringFromClass(type(of: view))
+            if view === bar || view === wrapper || name.contains("NowPlayingBar")
+                || name.contains("TouchPassthroughView") || name.contains("Snapshot")
+                || name.contains("SecondaryBar") || name.contains("Replicant") {
+                let rect = visibleFrame(view, in: window)
+                if rect.minY.isFinite,
+                   view === bar || view === wrapper || (rect.width > 150 && rect.height > 20) {
+                    let role = view === bar ? "source" : view === wrapper ? "wrapper" : name
+                    let state = MiniPlayerStartupResume.isVisible(view, in: window)
+                    let y = String(format: "%.0f", rect.minY)
+                    candidates.append("\(role)#\(ObjectIdentifier(view).hashValue):y=\(y),visible=\(state)")
+                }
+            }
+            pending.append(contentsOf: view.subviews)
+        }
+        let detail = "state=\(gesture?.state.rawValue ?? -1) source_masked=\(hasMaskedBar) views=\(candidates.prefix(12).joined(separator: "|"))"
+        guard detail != lastSnapshot else { return }
+        lastSnapshot = detail
+        record(detail)
+    }
+
+    func record(_ message: @autoclosure () -> String) {
+        guard UserDefaults.debugLoggingEnabled else { return }
+        let elapsed = Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1000)
+        writeDebugLog("[MiniPlayerStartupPan] +\(elapsed)ms \(message())")
     }
 }
 
@@ -1354,6 +1504,7 @@ class MiniPlayerStartupCompactPanHook: ClassHook<NSObject> {
         let handingOff = MiniPlayerStartupResume.beginPlayerPan(pan)
         orig.handlePresentPan(pan)
         if handingOff { MiniPlayerStartupResume.endPlayerPanHandoff() }
+        MiniPlayerStartupResume.observePlayerPanEnd(pan)
     }
 }
 
@@ -1366,6 +1517,7 @@ class MiniPlayerStartupExpandPanHook: ClassHook<NSObject> {
         let handingOff = MiniPlayerStartupResume.beginPlayerPan(pan)
         orig.handleExpandPan(pan)
         if handingOff { MiniPlayerStartupResume.endPlayerPanHandoff() }
+        MiniPlayerStartupResume.observePlayerPanEnd(pan)
     }
 }
 
