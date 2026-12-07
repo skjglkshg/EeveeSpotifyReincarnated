@@ -22,7 +22,6 @@ enum MiniPlayerStartupResume {
     private static var displayLink: CADisplayLink?
     private static var appliedTransform: CGAffineTransform?
     private static var changingVisibility = false
-    private static var handingOffPlayerPan = false
     private static var playerPan: MiniPlayerStartupPan?
     private static var observesNativeVisibility = false
     private static var nativeWantsHidden = true
@@ -100,7 +99,7 @@ enum MiniPlayerStartupResume {
     }
 
     fileprivate static func sampleBar() {
-        guard !finished, !handingOffPlayerPan else { return }
+        guard !finished, playerPan == nil else { return }
         guard let bar, let window = bar.window else {
             finish()
             return
@@ -169,25 +168,33 @@ enum MiniPlayerStartupResume {
             return
         }
 
-        if let play = originalPlayView(in: bar) {
-            let target = UIButton(type: .custom)
-            target.isAccessibilityElement = false
-            target.translatesAutoresizingMaskIntoConstraints = false
-            target.addAction(UIAction { _ in requestResume() }, for: .touchUpInside)
-            play.addSubview(target)
-            NSLayoutConstraint.activate([
-                target.leadingAnchor.constraint(equalTo: play.leadingAnchor),
-                target.trailingAnchor.constraint(equalTo: play.trailingAnchor),
-                target.topAnchor.constraint(equalTo: play.topAnchor),
-                target.bottomAnchor.constraint(equalTo: play.bottomAnchor)
-            ])
-            playTarget = target
-        }
+        installResumeTarget(in: bar)
+        startDisplayLink()
+        writeDebugLog("[MiniPlayerStartup] original_bar_shown_early")
+    }
+
+    private static func installResumeTarget(in bar: UIView) {
+        guard canResume, withinLaunchWindow, playTarget == nil,
+              let play = originalPlayView(in: bar) else { return }
+        let target = UIButton(type: .custom)
+        target.isAccessibilityElement = false
+        target.translatesAutoresizingMaskIntoConstraints = false
+        target.addAction(UIAction { _ in requestResume() }, for: .touchUpInside)
+        play.addSubview(target)
+        NSLayoutConstraint.activate([
+            target.leadingAnchor.constraint(equalTo: play.leadingAnchor),
+            target.trailingAnchor.constraint(equalTo: play.trailingAnchor),
+            target.topAnchor.constraint(equalTo: play.topAnchor),
+            target.bottomAnchor.constraint(equalTo: play.bottomAnchor)
+        ])
+        playTarget = target
+    }
+
+    private static func startDisplayLink() {
         let ticker = MiniPlayerStartupTicker()
         let link = CADisplayLink(target: ticker, selector: #selector(MiniPlayerStartupTicker.tick))
         displayLink = link
         link.add(to: .main, forMode: .common)
-        writeDebugLog("[MiniPlayerStartup] original_bar_shown_early")
     }
 
     private static func prepareGlass(for bar: UIView) -> Bool {
@@ -359,7 +366,7 @@ enum MiniPlayerStartupResume {
                     writeDebugLog("[MiniPlayerStartup] native_bar_reveal_requested")
                 }
                 nativeWantsHidden = hidden
-                if hidden, !handingOffPlayerPan {
+                if hidden, playerPan == nil {
                     if withinLaunchWindow { return }
                     finish()
                 }
@@ -374,7 +381,7 @@ enum MiniPlayerStartupResume {
     }
 
     fileprivate static func beginPlayerPan(_ pan: UIPanGestureRecognizer) -> Bool {
-        guard !finished, !handingOffPlayerPan, let wrapper = temporarilyRevealedView,
+        guard !finished, playerPan == nil, let wrapper = temporarilyRevealedView,
               pan.state == .began || pan.state == .changed,
               let bar, let window = bar.window, pan.view?.window === window else { return false }
         let translation = pan.translation(in: window)
@@ -390,36 +397,51 @@ enum MiniPlayerStartupResume {
 
         // Leave the bar in place for Spotify's first transition sample, but let
         // Spotify's visibility requests take effect before that sample is drawn.
-        handingOffPlayerPan = true
         playerPan = MiniPlayerStartupPan(gesture: pan, bar: bar, wrapper: wrapper,
-                                         window: window, restingFrame: frame)
+                                         window: window, restingFrame: frame, startY: start.y)
         playerPan?.record("begin")
         stopDisplayLink()
         playTarget?.removeFromSuperview()
+        playTarget = nil
         return true
     }
 
     fileprivate static func endPlayerPanHandoff() {
-        finish(handedOff: true, refreshGlass: false)
-        handingOffPlayerPan = false
-        writeDebugLog("[MiniPlayerStartup] original_bar_player_pan_handoff")
+        UIView.performWithoutAnimation { restoreTranslation() }
+        writeDebugLog("[MiniPlayerStartup] original_bar_player_pan_started")
         playerPan?.start()
     }
 
-    fileprivate static func observePlayerPanEnd(_ gesture: UIPanGestureRecognizer) {
-        guard playerPan?.gesture === gesture else { return }
-        switch gesture.state {
-        case .ended, .cancelled, .failed:
-            endPlayerPan(reason: "gesture_\(gesture.state.rawValue)")
-        default:
-            break
-        }
+    fileprivate static func observePlayerPan(_ gesture: UIPanGestureRecognizer) {
+        guard let playerPan, playerPan.gesture === gesture else { return }
+        playerPan.observeTransition(from: controller)
     }
 
-    fileprivate static func endPlayerPan(reason: String) {
-        let previous = playerPan
+    fileprivate static func endPlayerPan(_ pan: MiniPlayerStartupPan, returnedToCompact: Bool, reason: String) {
+        guard playerPan === pan else { return }
         playerPan = nil
-        previous?.finish(reason: reason)
+        pan.finish(reason: reason)
+
+        guard returnedToCompact, withinLaunchWindow,
+              UIApplication.shared.applicationState == .active,
+              let wrapper = temporarilyRevealedView, let bar, let window = bar.window,
+              bar.isDescendant(of: wrapper) else {
+            finish(handedOff: true, refreshGlass: false)
+            return
+        }
+        nativeLayoutReadyLastFrame = false
+        UIView.performWithoutAnimation {
+            updateRevealedBar(bar, in: window)
+            if wrapper.isHidden {
+                nativeWantsHidden = true
+                changingVisibility = true
+                wrapper.isHidden = false
+                changingVisibility = false
+            }
+        }
+        installResumeTarget(in: bar)
+        startDisplayLink()
+        writeDebugLog("[MiniPlayerStartup] original_bar_restored_after_pan")
     }
 
     private static func requestResume() {
@@ -460,23 +482,27 @@ private final class MiniPlayerStartupPan: NSObject {
     private weak var bar: UIView?
     private weak var window: UIWindow?
     private let restingFrame: CGRect
+    private let startY: CGFloat
     private let startedAt = ProcessInfo.processInfo.systemUptime
     private let mask = CALayer()
     private var previousMask: CALayer?
     private var hasMaskedBar = false
     private weak var suppressedGlassPane: UIVisualEffectView?
     private var sourceWasHidden = false
+    private var observingTransition = false
+    private var gestureEnded = false
     private var link: CADisplayLink?
     private var lastSnapshot: String?
     private var lastSampleAt: TimeInterval = 0
 
     init(gesture: UIPanGestureRecognizer, bar: UIView, wrapper: UIView,
-         window: UIWindow, restingFrame: CGRect) {
+         window: UIWindow, restingFrame: CGRect, startY: CGFloat) {
         self.gesture = gesture
         self.bar = bar
         self.wrapper = wrapper
         self.window = window
         self.restingFrame = restingFrame
+        self.startY = startY
     }
 
     func start() {
@@ -491,11 +517,51 @@ private final class MiniPlayerStartupPan: NSObject {
         record("visibility requested_hidden=\(hidden) source_hidden=\(wrapper?.isHidden ?? true)")
     }
 
+    func observeTransition(from owner: UIViewController?) {
+        guard !gestureEnded, let gesture, let window else { return }
+        if !observingTransition {
+            let root = window.rootViewController
+            let coordinators = [root?.presentedViewController?.transitionCoordinator,
+                                owner?.transitionCoordinator, root?.transitionCoordinator]
+            if let coordinator = coordinators.compactMap({ $0 }).first(where: { $0.initiallyInteractive }) {
+                observingTransition = coordinator.animate(alongsideTransition: nil, completion: { [weak self] context in
+                    guard let self else { return }
+                    MiniPlayerStartupResume.endPlayerPan(self, returnedToCompact: context.isCancelled,
+                                                         reason: context.isCancelled ? "transition_cancelled" : "player_opened")
+                })
+            }
+        }
+
+        switch gesture.state {
+        case .ended, .cancelled, .failed:
+            gestureEnded = true
+            guard !observingTransition else { return }
+            let cancelled = gesture.state == .cancelled || gesture.state == .failed
+            let offset = gesture.location(in: window).y - startY
+            let upwardVelocity = -gesture.velocity(in: window).y
+            let returnedNearStart = offset >= -restingFrame.height / 2 && upwardVelocity <= 120
+            // Some Spotify transitions expose no UIKit coordinator. Only
+            // recover a cancelled gesture or a release back near the bar.
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let self, let window else { return }
+                let compact = window.rootViewController?.presentedViewController == nil
+                MiniPlayerStartupResume.endPlayerPan(self,
+                                                     returnedToCompact: compact && (cancelled || returnedNearStart),
+                                                     reason: "gesture_end offset=\(offset) upward_velocity=\(upwardVelocity)")
+            }
+        default:
+            break
+        }
+    }
+
     @objc private func tick() {
         guard let gesture, let bar, let window, bar.window === window,
-              UIApplication.shared.applicationState == .active,
-              gesture.state == .began || gesture.state == .changed else {
-            MiniPlayerStartupResume.endPlayerPan(reason: "inactive")
+              UIApplication.shared.applicationState == .active else {
+            MiniPlayerStartupResume.endPlayerPan(self, returnedToCompact: false, reason: "inactive")
+            return
+        }
+        if !gestureEnded, gesture.state != .began, gesture.state != .changed {
+            MiniPlayerStartupResume.endPlayerPan(self, returnedToCompact: false, reason: "gesture_interrupted")
             return
         }
 
@@ -1529,7 +1595,7 @@ class MiniPlayerStartupCompactPanHook: ClassHook<NSObject> {
         let handingOff = MiniPlayerStartupResume.beginPlayerPan(pan)
         orig.handlePresentPan(pan)
         if handingOff { MiniPlayerStartupResume.endPlayerPanHandoff() }
-        MiniPlayerStartupResume.observePlayerPanEnd(pan)
+        MiniPlayerStartupResume.observePlayerPan(pan)
     }
 }
 
@@ -1542,7 +1608,7 @@ class MiniPlayerStartupExpandPanHook: ClassHook<NSObject> {
         let handingOff = MiniPlayerStartupResume.beginPlayerPan(pan)
         orig.handleExpandPan(pan)
         if handingOff { MiniPlayerStartupResume.endPlayerPanHandoff() }
-        MiniPlayerStartupResume.observePlayerPanEnd(pan)
+        MiniPlayerStartupResume.observePlayerPan(pan)
     }
 }
 
