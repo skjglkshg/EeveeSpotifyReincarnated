@@ -22,11 +22,10 @@ enum MiniPlayerStartupResume {
     private static var displayLink: CADisplayLink?
     private static var appliedTransform: CGAffineTransform?
     private static var changingVisibility = false
+    private static var handingOffPlayerPan = false
     private static var observesNativeVisibility = false
     private static var nativeWantsHidden = true
     private static var nativeLayoutReadyLastFrame = false
-    private static var revealedNaturalMinY: CGFloat?
-    private static var departureFrames = 0
     private static var canResume = false
     private static var samplingStarted = false
     private static var finished = false
@@ -100,7 +99,7 @@ enum MiniPlayerStartupResume {
     }
 
     fileprivate static func sampleBar() {
-        guard !finished else { return }
+        guard !finished, !handingOffPlayerPan else { return }
         guard let bar, let window = bar.window else {
             finish()
             return
@@ -110,23 +109,11 @@ enum MiniPlayerStartupResume {
                 finish()
                 return
             }
-            // Keep the display link alive while the bar is revealed so the
-            // departure check in updateRevealedBar reacts within a frame or
-            // two when Spotify takes the bar over (e.g. the player opens).
+            stopDisplayLink()
             playTarget?.removeFromSuperview()
         }
-        guard UIApplication.shared.applicationState == .active else {
-            if displayLink == nil { scheduleSample() }
-            return
-        }
-        if window.rootViewController?.presentedViewController != nil {
-            // A screen (usually the full player) is being presented over the
-            // bar. Hand the bar back first so the startup translation cannot
-            // fight the presentation transition and leave a ghost bar behind.
-            if temporarilyRevealedView != nil {
-                finish(handedOff: true)
-                return
-            }
+        guard UIApplication.shared.applicationState == .active,
+              window.rootViewController?.presentedViewController == nil else {
             if displayLink == nil { scheduleSample() }
             return
         }
@@ -176,8 +163,6 @@ enum MiniPlayerStartupResume {
         }
 
         guard temporarilyRevealedView != nil else { return }
-        revealedNaturalMinY = rect.minY
-        departureFrames = 0
         guard isVisible(bar, in: window, usePresentation: false) else {
             finish(restoreHidden: true)
             return
@@ -225,19 +210,6 @@ enum MiniPlayerStartupResume {
             nativeLayoutReadyLastFrame = false
             return
         }
-        // If Spotify starts moving the bar itself (the user swipes the bar up
-        // to open the player, or a transition re-layouts it), stop anchoring
-        // it to the startup frame and hand it back instead of fighting the
-        // move and leaving a second, ghost bar at the startup position.
-        if let base = revealedNaturalMinY, model.minY < base - 16 {
-            departureFrames += 1
-            if departureFrames >= 2 {
-                finish(handedOff: true)
-                return
-            }
-        } else {
-            departureFrames = 0
-        }
         // Spotify can skip the visibility setter when the wrapper is already visible.
         // In that case, give its startup animation time to finish and use the settled geometry.
         let nativeLayoutReady = (!nativeWantsHidden || !withinLaunchWindow)
@@ -248,15 +220,6 @@ enum MiniPlayerStartupResume {
             return
         }
         nativeLayoutReadyLastFrame = nativeLayoutReady
-        // Safety net: the native geometry has fully settled but the two-frame
-        // readiness check never latched (e.g. a lingering presentation-layer
-        // animation). Do not keep holding the bar past the startup phase.
-        if ProcessInfo.processInfo.systemUptime - startedAt > 10,
-           model.maxY <= top + 8, presented.maxY <= top + 8,
-           window.bounds.insetBy(dx: -2, dy: 0).contains(model) {
-            finish(handedOff: true)
-            return
-        }
 
         UIView.performWithoutAnimation {
             setTranslation(frame.minY - presented.minY, on: bar, in: window)
@@ -392,7 +355,7 @@ enum MiniPlayerStartupResume {
                     writeDebugLog("[MiniPlayerStartup] native_bar_reveal_requested")
                 }
                 nativeWantsHidden = hidden
-                if hidden {
+                if hidden, !handingOffPlayerPan {
                     if withinLaunchWindow { return }
                     finish()
                 }
@@ -404,6 +367,35 @@ enum MiniPlayerStartupResume {
         }
         observesNativeVisibility = true
         return true
+    }
+
+    fileprivate static func beginPlayerPan(_ pan: UIPanGestureRecognizer) -> Bool {
+        guard !finished, !handingOffPlayerPan, temporarilyRevealedView != nil,
+              pan.state == .began || pan.state == .changed,
+              let bar, let window = bar.window, pan.view?.window === window else { return false }
+        let translation = pan.translation(in: window)
+        let location = pan.location(in: window)
+        let start = CGPoint(x: location.x - translation.x, y: location.y - translation.y)
+        let frame: CGRect
+        if let layer = bar.layer.presentation(), let root = window.layer.presentation() {
+            frame = layer.convert(layer.bounds, to: root)
+        } else {
+            frame = bar.convert(bar.bounds, to: window)
+        }
+        guard frame.insetBy(dx: -8, dy: -8).contains(start) else { return false }
+
+        // Leave the bar in place for Spotify's first transition sample, but let
+        // Spotify's visibility requests take effect before that sample is drawn.
+        handingOffPlayerPan = true
+        stopDisplayLink()
+        playTarget?.removeFromSuperview()
+        return true
+    }
+
+    fileprivate static func endPlayerPanHandoff() {
+        finish(handedOff: true, refreshGlass: false)
+        handingOffPlayerPan = false
+        writeDebugLog("[MiniPlayerStartup] original_bar_player_pan_handoff")
     }
 
     private static func requestResume() {
@@ -419,18 +411,16 @@ enum MiniPlayerStartupResume {
         displayLink = nil
     }
 
-    private static func finish(handedOff: Bool = false, restoreHidden: Bool = false) {
+    private static func finish(handedOff: Bool = false, restoreHidden: Bool = false, refreshGlass: Bool = true) {
         finished = true
         let view = temporarilyRevealedView
         temporarilyRevealedView = nil
-        revealedNaturalMinY = nil
-        departureFrames = 0
         stopDisplayLink()
         playTarget?.removeFromSuperview()
         UIView.performWithoutAnimation {
             restoreTranslation()
             if restoreHidden { view?.isHidden = true }
-            if let bar, view != nil { _ = prepareGlass(for: bar) }
+            if refreshGlass, let bar, view != nil { _ = prepareGlass(for: bar) }
             if !handedOff { backdrop?.restore() }
         }
         backdrop = nil
@@ -801,6 +791,7 @@ private final class MiniPlayerStableOutput {
     private static var track: Track?
     private static var presentation: MiniPlayerStableOutput?
     private static var remotePlayback = false
+    private static weak var attachedVideoController: UIViewController?
     private static var lastConnectEntityState: String?
 
     private weak var bar: UIView?
@@ -813,7 +804,6 @@ private final class MiniPlayerStableOutput {
     private let iconFont: UIFont?
     private let titleColor: UIColor
     private let artistColor: UIColor
-    private let installedTextLeft: CGFloat
     private var renderedTrack: Track?
     private var renderedPort: Port?
     private var maskedViews: [MaskedView] = []
@@ -828,7 +818,8 @@ private final class MiniPlayerStableOutput {
     }
 
     static func prepare(in bar: UIView, play: UIView?) {
-        guard presentation == nil, !remotePlayback, let track, let port = Port.current() else { return }
+        guard presentation == nil, !remotePlayback, !hasAttachedVideo(in: bar),
+              let track, let port = Port.current() else { return }
         let bounds = bar.bounds
         guard bounds.width >= 200, (35...100).contains(bounds.height) else { return }
 
@@ -877,6 +868,19 @@ private final class MiniPlayerStableOutput {
         presentation?.refreshPresentation()
     }
 
+    static func nativeVideoDidAttach(_ controller: UIViewController) {
+        attachedVideoController = controller
+        presentation?.refreshPresentation()
+    }
+
+    static func nativeVideoDidDetach(_ controller: UIViewController) {
+        if attachedVideoController === controller { attachedVideoController = nil }
+    }
+
+    private static func hasAttachedVideo(in bar: UIView) -> Bool {
+        attachedVideoController?.viewIfLoaded?.isDescendant(of: bar) == true
+    }
+
     static func nativeControlDidMove(_ view: UIView) {
         guard let presentation, presentation.renderedPort != nil, let bar = presentation.bar,
               view.isDescendant(of: bar), isNativeControl(view) else { return }
@@ -912,7 +916,6 @@ private final class MiniPlayerStableOutput {
     private init(host: UIView, titleLabel: UILabel?,
                  textLeft: CGFloat, iconRight: CGFloat, iconCenterY: CGFloat) {
         bar = host
-        installedTextLeft = textLeft
         iconFont = Self.iconFont(size: 24)
         titleColor = titleLabel?.textColor ?? .white
         artistColor = titleColor.withAlphaComponent(0.70)
@@ -1037,39 +1040,15 @@ private final class MiniPlayerStableOutput {
 
     private func refreshPresentation() {
         guard Self.presentation === self else { return }
-        if renderedPort == nil, nativeTrackLabelsAreReady() {
+        if let bar, Self.hasAttachedVideo(in: bar) {
+            Self.stop()
+            writeDebugLog("[MiniPlayerStartup] stable_output_video_handoff")
+        } else if renderedPort == nil, nativeTrackLabelsAreReady() {
             Self.stop()
             writeDebugLog("[MiniPlayerStartup] stable_output_local_handoff")
-        } else if renderedPort != nil, nativeTitleMoved() {
-            // The bar rebuilt its content around a different artwork layout
-            // (a music video playing in the bar is the known case), so the
-            // overlay's fixed text position no longer matches the native
-            // layout and would draw over the artwork. Hand the bar back.
-            Self.stop()
-            writeDebugLog("[MiniPlayerStartup] stable_output_layout_handoff")
         } else {
             maskNativeViews()
         }
-    }
-
-    private func nativeTitleMoved() -> Bool {
-        guard let bar, bar.window != nil, let track = renderedTrack else { return false }
-        let nativeTitle = bar.eeveeFirst(UILabel.self) { label in
-            guard !label.isDescendant(of: overlay), label.text == track.title else { return false }
-            let frame = label.convert(label.bounds, to: bar)
-            guard !frame.isEmpty, frame.intersects(bar.bounds) else { return false }
-
-            // Ignore our temporary layer masks when checking the native layout.
-            var ancestor: UIView? = label
-            while let view = ancestor, view !== bar {
-                guard !view.isHidden, view.alpha > 0.01 else { return false }
-                ancestor = view.superview
-            }
-            return ancestor === bar
-        }
-        guard let nativeTitle else { return false }
-        let currentLeft = nativeTitle.convert(nativeTitle.bounds, to: bar).minX - bar.bounds.minX
-        return abs(currentLeft - installedTextLeft) > 6
     }
 
     private func nativeTrackLabelsAreReady() -> Bool {
@@ -1347,7 +1326,48 @@ class MiniPlayerStartupConnectIntegrationHook: ClassHook<NSObject> {
     }
 }
 
+class MiniPlayerStartupVideoHook: ClassHook<UIViewController> {
+    typealias Group = MiniPlayerStableOutputHooks
+    static let targetName = "_TtC18NowPlaying_BarImpl22BarVideoViewController"
+
+    @objc(videoSurfaceDidAttachVideo:)
+    func videoSurfaceDidAttachVideo(_ surface: NSObject) {
+        orig.videoSurfaceDidAttachVideo(surface)
+        MiniPlayerStableOutput.nativeVideoDidAttach(target)
+    }
+
+    @objc(videoSurfaceDidDetachVideo:)
+    func videoSurfaceDidDetachVideo(_ surface: NSObject) {
+        orig.videoSurfaceDidDetachVideo(surface)
+        MiniPlayerStableOutput.nativeVideoDidDetach(target)
+    }
+}
+
 struct MiniPlayerStartupResumeGroup: HookGroup {}
+
+class MiniPlayerStartupCompactPanHook: ClassHook<NSObject> {
+    typealias Group = MiniPlayerStartupResumeGroup
+    static let targetName = "_TtC19MainUI_TabBarUIImpl25CompactGestureCoordinator"
+
+    @objc(handlePresentPan:)
+    func handlePresentPan(_ pan: UIPanGestureRecognizer) {
+        let handingOff = MiniPlayerStartupResume.beginPlayerPan(pan)
+        orig.handlePresentPan(pan)
+        if handingOff { MiniPlayerStartupResume.endPlayerPanHandoff() }
+    }
+}
+
+class MiniPlayerStartupExpandPanHook: ClassHook<NSObject> {
+    typealias Group = MiniPlayerStartupResumeGroup
+    static let targetName = "_TtC19MainUI_TabBarUIImpl18GestureCoordinator"
+
+    @objc(handleExpandPan:)
+    func handleExpandPan(_ pan: UIPanGestureRecognizer) {
+        let handingOff = MiniPlayerStartupResume.beginPlayerPan(pan)
+        orig.handleExpandPan(pan)
+        if handingOff { MiniPlayerStartupResume.endPlayerPanHandoff() }
+    }
+}
 
 class MiniPlayerStartupBarHook: ClassHook<UIViewController> {
     typealias Group = MiniPlayerStartupResumeGroup
