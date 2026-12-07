@@ -464,6 +464,7 @@ private final class MiniPlayerStartupPan: NSObject {
     private let mask = CALayer()
     private var previousMask: CALayer?
     private var hasMaskedBar = false
+    private weak var suppressedGlassPane: UIVisualEffectView?
     private var sourceWasHidden = false
     private var link: CADisplayLink?
     private var lastSnapshot: String?
@@ -511,6 +512,8 @@ private final class MiniPlayerStartupPan: NSObject {
             record("stationary_source suppressed=\(returnedToSlot) frame=\(NSCoder.string(for: frame))")
         }
 
+        updateGlassSuppression(for: returnedToSlot ? bar : nil)
+
         let now = ProcessInfo.processInfo.systemUptime
         if UserDefaults.debugLoggingEnabled, now - lastSampleAt >= 0.15 {
             lastSampleAt = now
@@ -522,6 +525,7 @@ private final class MiniPlayerStartupPan: NSObject {
         link?.invalidate()
         link = nil
         setBarMasked(false)
+        updateGlassSuppression(for: nil)
         record("end reason=\(reason) source_was_hidden=\(sourceWasHidden)")
         if UserDefaults.debugLoggingEnabled, let window { recordSnapshot(in: window) }
     }
@@ -539,6 +543,27 @@ private final class MiniPlayerStartupPan: NSObject {
         }
         CATransaction.commit()
         hasMaskedBar = masked
+    }
+
+    private func updateGlassSuppression(for bar: UIView?) {
+        let currentPane: UIVisualEffectView?
+        if #available(iOS 26.0, *), let bar {
+            currentPane = GlassNowPlayingBar.separatePane(for: bar)
+        } else {
+            currentPane = nil
+        }
+
+        // The glass is hosted outside the content layer, so its visibility
+        // needs to follow the stationary bar's mask independently.
+        if let previous = suppressedGlassPane, previous !== currentPane {
+            suppressedGlassPane = nil
+            UIView.performWithoutAnimation { previous.isHidden = false }
+            record("stationary_glass suppressed=false")
+        }
+        guard let currentPane, !currentPane.isHidden else { return }
+        suppressedGlassPane = currentPane
+        UIView.performWithoutAnimation { currentPane.isHidden = true }
+        record("stationary_glass suppressed=true frame=\(NSCoder.string(for: currentPane.frame))")
     }
 
     private func visibleFrame(_ view: UIView, in window: UIWindow) -> CGRect {
