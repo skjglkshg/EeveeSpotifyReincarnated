@@ -40,6 +40,12 @@ enum GlassNowPlayingBar {
         options.albumTint ? albumColor?.withAlphaComponent(0.2) : nil
     }
 
+    // The card moves independently of its controller when the tab strip shrinks.
+    static func contentCard(in bar: UIView) -> UIView? {
+        guard let card, card.isDescendant(of: bar), !card.bounds.isEmpty else { return nil }
+        return card
+    }
+
     static func separatePane(for bar: UIView) -> UIVisualEffectView? {
         guard let card, card.isDescendant(of: bar), let pane,
               let host = container?.viewIfLoaded, pane.superview === host,

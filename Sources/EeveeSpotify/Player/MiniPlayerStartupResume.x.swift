@@ -1038,6 +1038,7 @@ private final class MiniPlayerStableOutput {
     private weak var bar: UIView?
     private let overlay = UIView()
     private let title = UILabel()
+    private let artist = UILabel()
     private let outputName = UILabel()
     private let outputIcon = UIImageView()
     private let captionIcon = UIImageView()
@@ -1055,22 +1056,35 @@ private final class MiniPlayerStableOutput {
         guard duringLaunch || presentation != nil,
               let state, let newTrack = Track(state: state), track != newTrack else { return }
         track = newTrack
-        presentation?.renderTrack(newTrack)
+        if let presentation {
+            presentation.renderTrack(newTrack)
+            if presentation.renderedPort == nil { presentation.refreshPresentation() }
+        }
+    }
+
+    private static func contentHost(in bar: UIView) -> UIView {
+        if #available(iOS 26.0, *), let card = GlassNowPlayingBar.contentCard(in: bar) {
+            return card
+        }
+        return bar
     }
 
     static func prepare(in bar: UIView, play: UIView?) {
         guard presentation == nil, !remotePlayback, !hasAttachedVideo(in: bar),
               let track, let port = Port.current() else { return }
-        let bounds = bar.bounds
+        // Measure and place in the same coordinate space. Native lift and drag
+        // animations then move the labels and the controls in a single transaction.
+        let host = contentHost(in: bar)
+        let bounds = host.bounds
         guard bounds.width >= 200, (35...100).contains(bounds.height) else { return }
 
-        let playRect = controlFrame(play, in: bar)
+        let playRect = controlFrame(play, in: host)
         let playRight = playRect.map { bounds.maxX - $0.midX } ?? 32
         let saveSetting = (RemoteFlags.shared.forced[saveButtonFlag]
             ?? RemoteFlags.launchOverrides[saveButtonFlag]) as? NSNumber
         let includesSaveSlot = saveSetting?.boolValue != false
         let estimatedRight = playRight + controlSpacing * (includesSaveSlot ? 2 : 1)
-        let nativeRect = controlFrame(nativeOutputButton(in: bar), in: bar)
+        let nativeRect = controlFrame(nativeOutputButton(in: bar), in: host)
         let nativeSlot = nativeRect.flatMap { rect -> CGRect? in
             let right = bounds.maxX - rect.midX
             return abs(right - estimatedRight) <= iconSize / 2 ? rect : nil
@@ -1079,20 +1093,20 @@ private final class MiniPlayerStableOutput {
         let iconRight = nativeSlot.map { bounds.maxX - $0.midX } ?? estimatedRight
         let centerY = (nativeSlot ?? playRect).map { $0.midY - bounds.midY } ?? 0
         let titleLabel = bar.eeveeFirst(UILabel.self) { label in
-            let rect = label.convert(label.bounds, to: bar)
+            let rect = label.convert(label.bounds, to: host)
             return label.text == track.title && !rect.isEmpty && bounds.intersects(rect)
                 && rect.minX >= bounds.minX + 35 && rect.minX <= bounds.minX + 100
         }
-        let left = titleLabel.map { $0.convert($0.bounds, to: bar).minX - bounds.minX }
+        let left = titleLabel.map { $0.convert($0.bounds, to: host).minX - bounds.minX }
             ?? min(max(playRight + 28, 56), 72)
         guard bounds.width - iconRight - left >= 50 else { return }
 
         let renderer = MiniPlayerStableOutput(
-            host: bar, titleLabel: titleLabel, textLeft: left,
+            bar: bar, host: host, titleLabel: titleLabel, textLeft: left,
             iconRight: iconRight, iconCenterY: centerY
         )
         presentation = renderer
-        renderer.renderTrack(track)
+        renderer.renderedTrack = track
         renderer.renderPort(port)
         let anchor = nativeSlot != nil ? "connect" : playRect != nil ? "play" : "bar"
         writeDebugLog("[MiniPlayerStartup] stable_output_installed anchor=\(anchor) save_slot=\(includesSaveSlot) right=\(Int(iconRight.rounded()))")
@@ -1154,13 +1168,16 @@ private final class MiniPlayerStableOutput {
         previous?.restoreNativeViews()
     }
 
-    private init(host: UIView, titleLabel: UILabel?,
+    private init(bar: UIView, host: UIView, titleLabel: UILabel?,
                  textLeft: CGFloat, iconRight: CGFloat, iconCenterY: CGFloat) {
-        bar = host
+        self.bar = bar
         iconFont = Self.iconFont(size: 24)
         titleColor = titleLabel?.textColor ?? .white
         artistColor = titleColor.withAlphaComponent(0.70)
         let textFont = titleLabel?.font ?? UIFont(name: "SpotifyMixUI-Regular", size: 14) ?? .systemFont(ofSize: 14)
+        artist.font = textFont
+        artist.textColor = artistColor
+        artist.lineBreakMode = .byTruncatingTail
         title.font = textFont
         title.lineBreakMode = .byTruncatingTail
         outputName.font = UIFont(name: textFont.fontName, size: 11) ?? .systemFont(ofSize: 11)
@@ -1176,9 +1193,10 @@ private final class MiniPlayerStableOutput {
         caption.axis = .horizontal
         caption.alignment = .center
         caption.spacing = 4
-        let labels = UIStackView(arrangedSubviews: [title, caption])
+        let labels = UIStackView(arrangedSubviews: [title, artist, caption])
         labels.axis = .vertical
         labels.spacing = 1
+        artist.isHidden = true
         captionIcon.translatesAutoresizingMaskIntoConstraints = false
         overlay.frame = host.bounds
         overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -1214,6 +1232,7 @@ private final class MiniPlayerStableOutput {
 
     private func routeDidChange() {
         pendingRouteCheck?.cancel()
+        pendingRouteCheck = nil
         if let port = Port.current() {
             renderPort(port)
             return
@@ -1229,10 +1248,13 @@ private final class MiniPlayerStableOutput {
     }
 
     private func renderTrack(_ track: Track) {
-        guard renderedTrack != track else { return }
         renderedTrack = track
+        let local = renderedPort == nil
+        let showArtist = local && !track.artist.isEmpty
+        artist.text = showArtist ? track.artist : nil
+        if artist.isHidden == showArtist { artist.isHidden = !showArtist }
         let text = NSMutableAttributedString(string: track.title, attributes: [.foregroundColor: titleColor])
-        if !track.artist.isEmpty {
+        if !local, !track.artist.isEmpty {
             text.append(NSAttributedString(string: " • " + track.artist, attributes: [.foregroundColor: artistColor]))
         }
         title.attributedText = text
@@ -1242,14 +1264,18 @@ private final class MiniPlayerStableOutput {
         guard renderedPort != port else { return }
         renderedPort = port
         UIView.performWithoutAnimation {
+            // A route change can leave the track unchanged. Rebuild both rows
+            // before waiting for Spotify to supply its own title and artist.
+            if let renderedTrack { renderTrack(renderedTrack) }
             outputName.text = port?.name
-            caption.isHidden = port == nil
+            if caption.isHidden != (port == nil) { caption.isHidden = port == nil }
             outputIcon.isHidden = port == nil || Self.hideConnectButton
             guard let port else {
                 restoreMasks(where: Self.isNativeControl)
+                overlay.layoutIfNeeded()
                 bar?.setNeedsLayout()
+                writeDebugLog("[MiniPlayerStartup] stable_output_local rows=\(artist.isHidden ? 1 : 2)")
                 refreshPresentation()
-                writeDebugLog("[MiniPlayerStartup] stable_output_local")
                 return
             }
             let symbol: String
@@ -1281,7 +1307,8 @@ private final class MiniPlayerStableOutput {
 
     private func refreshPresentation() {
         guard Self.presentation === self else { return }
-        if let bar, Self.hasAttachedVideo(in: bar) {
+        guard let bar else { Self.stop(); return }
+        if Self.hasAttachedVideo(in: bar) {
             Self.stop()
             writeDebugLog("[MiniPlayerStartup] stable_output_video_handoff")
         } else if renderedPort == nil, nativeTrackLabelsAreReady() {
@@ -1295,41 +1322,48 @@ private final class MiniPlayerStableOutput {
     private func nativeTrackLabelsAreReady() -> Bool {
         guard let bar, bar.window != nil, let track = renderedTrack else { return false }
 
-        func label(for text: String) -> UILabel? {
-            bar.eeveeFirst(UILabel.self) { label in
-                guard !label.isDescendant(of: overlay), label.text == text else { return false }
-                let frame = label.convert(label.bounds, to: bar)
-                guard !frame.isEmpty, frame.intersects(bar.bounds) else { return false }
-
-                // Ignore our temporary layer masks when checking the native layout.
-                var ancestor: UIView? = label
-                while let view = ancestor, view !== bar {
-                    guard !view.isHidden, view.alpha > 0.01 else { return false }
-                    ancestor = view.superview
-                }
-                return ancestor === bar
+        // One traversal, pruning hidden branches and our own labels. Layer masks
+        // intentionally do not count: those are removed in the same handoff.
+        var titleY: CGFloat?
+        var artistY: CGFloat?
+        var stack = bar.subviews
+        while let view = stack.popLast() {
+            guard view !== overlay, !view.isHidden, view.alpha > 0.01 else { continue }
+            guard let label = view as? UILabel else {
+                stack.append(contentsOf: view.subviews)
+                continue
             }
+            guard let text = label.text, text == track.title || text == track.artist else { continue }
+            let frame = label.convert(label.bounds, to: bar)
+            guard !frame.isEmpty, frame.intersects(bar.bounds) else { continue }
+            if text == track.title {
+                if track.artist.isEmpty { return true }
+                titleY = min(titleY ?? frame.midY, frame.midY)
+            }
+            if text == track.artist { artistY = max(artistY ?? frame.midY, frame.midY) }
+            if let titleY, let artistY, artistY > titleY { return true }
         }
-
-        guard let nativeTitle = label(for: track.title) else { return false }
-        guard !track.artist.isEmpty else { return true }
-        guard let nativeArtist = label(for: track.artist), nativeArtist !== nativeTitle else { return false }
-        return nativeArtist.convert(nativeArtist.bounds, to: bar).midY
-            > nativeTitle.convert(nativeTitle.bounds, to: bar).midY
+        return false
     }
 
     private func maskNativeViews() {
-        guard let bar else { return }
-        maskedViews.removeAll { $0.view == nil }
-        for view in bar.subviews where view !== overlay {
-            maskNativeControls(in: view)
+        // layoutIfNeeded can synchronously hand the bar back to Spotify.
+        guard Self.presentation === self, let bar else { return }
+        let host = Self.contentHost(in: bar)
+        if overlay.superview !== host {
+            overlay.frame = host.bounds
+            host.addSubview(overlay)
+        } else if host.subviews.last !== overlay {
+            host.bringSubviewToFront(overlay)
         }
-        if overlay.superview === bar, bar.subviews.last !== overlay {
-            bar.bringSubviewToFront(overlay)
+        if maskedViews.contains(where: { $0.view?.isDescendant(of: bar) != true }) {
+            restoreMasks { !$0.isDescendant(of: bar) }
         }
+        for view in bar.subviews { maskNativeControls(in: view) }
     }
 
     private func maskNativeControls(in view: UIView) {
+        guard view !== overlay else { return }
         if Self.isNativeControl(view) {
             if renderedPort != nil { mask(view) }
             return
@@ -1340,11 +1374,12 @@ private final class MiniPlayerStableOutput {
             return
         }
         if let label = view as? UILabel, let track = renderedTrack, let text = label.text,
+           text == track.title || text == track.artist || text == renderedPort?.name
+                || text.hasPrefix(track.title + " • ") || text.hasPrefix(track.title + " · "),
            let bar, let titleRegion = title.superview {
             let center = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: bar)
             let region = titleRegion.convert(titleRegion.bounds, to: bar).insetBy(dx: -4, dy: -8)
-            if region.contains(center), text == track.title || text == track.artist || text == renderedPort?.name
-                || text.hasPrefix(track.title + " • ") || text.hasPrefix(track.title + " · ") {
+            if region.contains(center) {
                 mask(view)
                 return
             }

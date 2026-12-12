@@ -168,8 +168,60 @@ class PlayerDurationHook: ClassHook<UIViewController> {
 enum PlayerLyricsCard {
     static let meter = PerfMeter("Glass][LyricsCard")
     private static var paneKey: UInt8 = 0
-    private static var tint: UIColor?
-    private static weak var pane: UIVisualEffectView?
+    private static var stateKey: UInt8 = 0
+
+    // A recycled cell must never tint a different card's glass.
+    private final class State {
+        weak var card: UIView?
+        weak var pane: UIVisualEffectView?
+        var tint: UIColor?
+        var needsRefresh = true
+        private var observers: [NSObjectProtocol] = []
+
+        init() {
+            for name in [UIApplication.didBecomeActiveNotification, Notification.Name.eeveeKaraokeLyricsChanged] {
+                observers.append(NotificationCenter.default.addObserver(
+                    forName: name, object: nil, queue: .main
+                ) { [weak self] _ in
+                    self?.needsRefresh = true
+                    self?.card?.setNeedsLayout()
+                })
+            }
+        }
+
+        deinit {
+            for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        }
+
+        func updateColor(_ color: UIColor) {
+            let next = color.withAlphaComponent(0.2)
+            guard tint != next else { return }
+            tint = next
+            if let pane { GlassKit.tint(pane, next) }
+        }
+
+        func clearBackgrounds(in view: UIView) {
+            guard !(view is UIVisualEffectView), !(view is GradientView),
+                  !(view is UILabel), !(view is UIControl), !(view is UIImageView) else { return }
+            if let color = view.layer.backgroundColor, color.alpha > 0.5 {
+                updateColor(UIColor(cgColor: color))
+                _ = EeveeInterceptBackground(view) { [weak self, weak view] color in
+                    guard let self, let view, let cell = self.pane?.superview,
+                          view.isDescendant(of: cell) else { return }
+                    self.updateColor(color)
+                }
+            }
+            if view.layer.backgroundColor != nil { view.layer.backgroundColor = nil }
+            if view.layer is CAGradientLayer || NSStringFromClass(type(of: view)).contains("GradientView") {
+                if !view.isHidden { view.isHidden = true }
+            }
+            for layer in view.layer.sublayers ?? [] where layer is CAGradientLayer && !(layer.delegate is GradientView) {
+                if !layer.isHidden { layer.isHidden = true }
+            }
+            for child in view.subviews { clearBackgrounds(in: child) }
+        }
+    }
+
     private static let cellClass: AnyClass? = NSClassFromString("_TtC12Element_List18CollectionViewCell")
 
     static func style(_ card: UIView) {
@@ -178,30 +230,40 @@ enum PlayerLyricsCard {
         while let view = ancestor, !view.isKind(of: cellClass) { ancestor = view.superview }
         guard let cell = ancestor, cell.bounds.height >= 40 else { return }
 
-        if objc_getAssociatedObject(cell, &paneKey) == nil {
-            var queue = [cell]
-            while !queue.isEmpty {
-                let view = queue.removeFirst()
-                queue += view.subviews
-                if let color = view.layer.backgroundColor, color.alpha > 0.5 {
-                    _ = EeveeInterceptBackground(view) { color in
-                        tint = color.withAlphaComponent(0.2)
-                        if let pane { GlassKit.tint(pane, tint) }
-                    }
-                    tint = UIColor(cgColor: color).withAlphaComponent(0.2)
-                }
-            }
-            cell.eeveeStripBackgrounds()
+        let state: State
+        if let existing = objc_getAssociatedObject(cell, &stateKey) as? State {
+            state = existing
+        } else {
+            state = State()
+            objc_setAssociatedObject(cell, &stateKey, state, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         }
-
+        let replaced = state.card !== card
+        if replaced {
+            state.card = card
+            state.tint = nil
+        }
+        let reattached = state.pane?.superview !== cell
         let glass = GlassKit.pane(in: cell, key: UnsafeRawPointer(&paneKey))
-        pane = glass
-        if glass.frame != cell.bounds {
-            glass.frame = cell.bounds
-            glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            glass.cornerConfiguration = .uniformCorners(radius: .fixed(16))
+        state.pane = glass
+        // Spotify can replace the background without replacing its cell.
+        // Skip effect internals and write only when a fill actually reappears.
+        state.clearBackgrounds(in: cell)
+        let missing = !(glass.effect is UIGlassEffect) || glass.isHidden || glass.alpha < 0.99
+        if replaced || reattached || missing || state.needsRefresh {
+            state.needsRefresh = false
+            UIView.performWithoutAnimation {
+                let effect = UIGlassEffect(style: .regular)
+                effect.tintColor = state.tint
+                glass.effect = effect
+                glass.isHidden = false
+                glass.alpha = 1
+                glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                glass.cornerConfiguration = .uniformCorners(radius: .fixed(16))
+            }
+        } else {
+            GlassKit.tint(glass, state.tint)
         }
-        GlassKit.tint(glass, tint)
+        if glass.frame != cell.bounds { glass.frame = cell.bounds }
     }
 }
 
