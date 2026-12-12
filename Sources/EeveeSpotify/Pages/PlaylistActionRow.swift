@@ -144,6 +144,22 @@ final class PlaylistActionRow: UIView {
     }
 
     private let shuffleButton = PlaylistActionRow.circle("shuffle")
+    // sync() also runs on layout updates. Keep only the last icon per row.
+    private weak var shuffleSource: UIImage?
+    private var shuffleTint: UIColor?
+    private var shuffleImage: UIImage?
+
+    private func renderedShuffleIcon(_ source: UIImage, selected: Bool) -> UIImage {
+        let tint = selected ? Theme.accent.resolvedColor(with: traitCollection) : nil
+        if source === shuffleSource, tint == shuffleTint, let shuffleImage { return shuffleImage }
+        let image = tint.map { source.withTintColor($0, renderingMode: .alwaysOriginal) }
+            ?? source.withRenderingMode(.alwaysTemplate)
+        shuffleSource = source
+        shuffleTint = tint
+        shuffleImage = image
+        return image
+    }
+
     private let shuffleDot: UIView = {
         let dot = UIView(frame: CGRect(x: 0, y: 0, width: 4, height: 4))
         dot.layer.cornerRadius = 2
@@ -226,7 +242,7 @@ final class PlaylistActionRow: UIView {
         addSubview(actions)
         addSubview(playButton)
         artistDownloadButton.accessibilityIdentifier = "Eevee.Artist.Download"
-        artistDownloadButton.accessibilityLabel = "Artist downloads"
+        artistDownloadButton.accessibilityLabel = "artist_downloads".localized
         artistDownloadButton.isHidden = true
         actions.addSubview(artistDownloadButton)
         for (button, name) in [(shuffleButton,"Shuffle"),(addButton,"Add"),(shareButton,"Share"),(followButton,"Follow")] {
@@ -443,7 +459,7 @@ final class PlaylistActionRow: UIView {
     }
 
     func sync() {
-        let addHidden = add == nil || ownPlaylist || (add.map { nativeHidden($0) } ?? true)
+        let addHidden = ownPlaylist || (add.map { nativeHidden($0) } ?? true)
         if addButton.isHidden != addHidden {
             addButton.isHidden = addHidden
             setNeedsLayout()
@@ -475,20 +491,19 @@ final class PlaylistActionRow: UIView {
         if addButton.configuration != addConfig { addButton.configuration = addConfig }
 
         // Spotify marks shuffle with a small dot under its icon and swaps the icon for smart shuffle.
-        let dot = shuffle?.eeveeFirst(UIView.self) { $0.bounds.width <= 8 && $0.bounds.width > 0 && $0.backgroundColor != nil && !$0.isHidden }
-                // The native button is an ElementKit view, not a UIControl, so its
-        // on-state surfaces as the accessibility .selected trait instead.
-        let shuffled = (shuffle as? UIControl)?.isSelected == true || dot != nil
+        // Check the native and ElementKit states before searching the hierarchy for a dot.
+        let shuffled = (shuffle as? UIControl)?.isSelected == true
             || shuffle?.accessibilityTraits.contains(.selected) == true
+            || shuffle?.eeveeFirst(UIView.self, where: {
+                $0.bounds.width <= 8 && $0.bounds.width > 0 && $0.backgroundColor != nil && !$0.isHidden
+            }) != nil
         var shuffleConfig = shuffleButton.configuration
         shuffleConfig?.baseForegroundColor = shuffled ? Theme.accent : .white
         if let icon = shuffle?.eeveeFirst(UIImageView.self, where: { $0.image != nil && $0.bounds.width >= 16 })?.image {
             // A configuration recolors symbol images with its own tint and the
             // glass button kept them white, so a shuffled icon is pre-tinted
             // into a plain bitmap the configuration leaves alone (as savedImage).
-            shuffleConfig?.image = shuffled
-                ? icon.withTintColor(Theme.accent, renderingMode: .alwaysOriginal)
-                : icon.withRenderingMode(.alwaysTemplate)
+            shuffleConfig?.image = renderedShuffleIcon(icon, selected: shuffled)
         }
         shuffleDot.isHidden = !shuffled
         shuffleDot.backgroundColor = Theme.accent

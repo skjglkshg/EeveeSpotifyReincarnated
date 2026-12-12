@@ -16,6 +16,15 @@ enum GlassNowPlayingBar {
     private static var liftKey: UInt8 = 0
     private static var misses = 0
     private static var styled: Styled?
+    private static var videoCheck: DispatchWorkItem?
+    private static var lastVideoLayout: VideoLayout?
+
+    private struct VideoLayout: Equatable {
+        let card: ObjectIdentifier
+        let artwork: ObjectIdentifier
+        let bounds: CGRect
+        let slot: CGRect?
+    }
     private static var options = UserDefaults.nowPlayingBarOptions
     private static let observer = NotificationCenter.default.addObserver(
         forName: .eeveeNowPlayingBarOptionsChanged, object: nil, queue: .main
@@ -102,6 +111,18 @@ enum GlassNowPlayingBar {
         }
         let frame = card.convert(card.bounds, to: host)
         let fit = artwork.flatMap { artworkFit($0, in: card) }
+        // Even a cache hit can be the last layout pass before a video animation ends.
+        if let artwork, isLandscapeVideo(artwork) {
+            let layout = videoLayout(artwork, in: card)
+            if layout != lastVideoLayout || fit?.scale == nil || fit?.held == false {
+                lastVideoLayout = layout
+                scheduleVideoCheck(artwork, in: card, layout: layout, attempts: 6)
+            }
+        } else if lastVideoLayout != nil {
+            videoCheck?.cancel()
+            videoCheck = nil
+            lastVideoLayout = nil
+        }
         let now = Styled(frame: frame, artwork: fit?.cached, options: options)
         // `cached` is the placed rect (origin and size). `held` is false when that scale is missing,
         // including after Spotify lays the art back out to the edge without changing bounds.
@@ -139,6 +160,40 @@ enum GlassNowPlayingBar {
         }
     }
 
+    private static func isLandscapeVideo(_ view: UIView) -> Bool {
+        view.bounds.width > view.bounds.height + 1 && view.bounds.height > 1
+    }
+
+    private static func videoLayout(_ view: UIView, in card: UIView) -> VideoLayout {
+        VideoLayout(card: ObjectIdentifier(card), artwork: ObjectIdentifier(view),
+                    bounds: card.bounds, slot: layoutRect(view, in: card))
+    }
+
+    // The compact video can inherit a scale computed partway through a rapid
+    // expand/collapse. Wait for two equal, unanimated slots, then fit once
+    // from the original bounds. Never resize the video surface or its parent.
+    private static func scheduleVideoCheck(_ view: UIView, in host: UIView,
+                                           layout: VideoLayout?, attempts: Int) {
+        guard attempts > 0 else { return }
+        videoCheck?.cancel()
+        let work = DispatchWorkItem { [weak view, weak host] in
+            videoCheck = nil
+            guard let view, let host, view === artwork, host === card, host.window != nil,
+                  view.isDescendant(of: host), isLandscapeVideo(view) else { return }
+            let current = videoLayout(view, in: host)
+            let fit = artworkFit(view, in: host)
+            guard fit.scale != nil, layout == current else {
+                scheduleVideoCheck(view, in: host, layout: fit.scale == nil ? nil : current,
+                                   attempts: attempts - 1)
+                return
+            }
+            lastVideoLayout = current
+            if !fit.held { applyArtworkInset(view, fit) }
+        }
+        videoCheck = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(120), execute: work)
+    }
+
     private static func artworkRadius(_ artwork: UIView) -> CGFloat {
         options.roundArtwork ? artwork.bounds.width / 2 : 12
     }
@@ -161,15 +216,15 @@ enum GlassNowPlayingBar {
         }
         // Music-video fix: fit landscape artwork (music videos) by height so
         // the video fills the bar vertically instead of shrinking to a square slot.
-        // Shrink landscape artwork slightly (0.94) and shift it 2pt left so its
-        // corners clear the capsule curve and the left margin matches the old bar.
+        // Spotify owns the center. Compare with the scale we actually apply;
+        // assuming a translation here invalidates the cache on every pass.
         let source = artwork.bounds.height
-        let isLandscape = artwork.bounds.width > artwork.bounds.height + 1
+        let isLandscape = isLandscapeVideo(artwork)
         let scale = min(1, side / source) * (isLandscape ? 0.94 : 1)
         let visualW = artwork.bounds.width * scale
         let visualH = artwork.bounds.height * scale
         let target = CGRect(
-            x: layout.midX - visualW / 2 - (isLandscape ? 2 : 0), y: layout.midY - visualH / 2, width: visualW, height: visualH
+            x: layout.midX - visualW / 2, y: layout.midY - visualH / 2, width: visualW, height: visualH
         )
         // Scale is absolute, so "already applied" survives a repeat pass. A dropped scale fails this
         // even when the fitted rect (and the bounds) did not change.
@@ -193,6 +248,14 @@ enum GlassNowPlayingBar {
               artwork.superview != nil,
               uniformScale(artwork.transform) != nil,
               !isAnimatingLayout(artwork) else { return false }
+        if isLandscapeVideo(artwork) {
+            var ancestor = artwork.superview
+            while let parent = ancestor {
+                if isAnimatingLayout(parent) { return false }
+                if parent === card { break }
+                ancestor = parent.superview
+            }
+        }
         return true
     }
 
@@ -262,7 +325,7 @@ enum GlassNowPlayingBar {
 
     private static func isAnimatingLayout(_ view: UIView) -> Bool {
         guard let keys = view.layer.animationKeys() else { return false }
-        return keys.contains { $0 == "position" || $0 == "bounds" || $0.hasPrefix("transform") }
+        return keys.contains { $0.hasPrefix("position") || $0.hasPrefix("bounds") || $0.hasPrefix("transform") }
     }
 
     private static func rectNear(_ a: CGRect, _ b: CGRect) -> Bool {

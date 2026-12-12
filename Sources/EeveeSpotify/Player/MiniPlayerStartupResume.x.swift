@@ -693,7 +693,7 @@ private final class MiniPlayerStartupTrace {
         guard UserDefaults.debugLoggingEnabled else { return }
         let trace = MiniPlayerStartupTrace(bar: bar)
         active = trace
-        writeDebugLog("[MiniPlayerStartupTrace] connect_timeline version=4")
+        writeDebugLog("[MiniPlayerStartupTrace] connect_timeline version=5")
         DispatchQueue.main.async { trace.sample() }
     }
 
@@ -861,11 +861,12 @@ private final class MiniPlayerStartupTrace {
             ancestor = view.superview
         }
         let matchingLabel = visible && bar.eeveeFirst(UIView.self) { view in
-            guard !view.isHidden, view.alpha > 0.01, !view.bounds.isEmpty else { return false }
+            guard !view.isHidden, view.alpha > 0.01, !view.bounds.isEmpty,
+                  !MiniPlayerStableOutput.isTemporary(view) else { return false }
             let values = [(view as? UILabel)?.text, view.accessibilityLabel, view.accessibilityValue].compactMap { $0 }
             return values.contains { value in names.contains { value.localizedCaseInsensitiveContains($0) } }
         } != nil
-        return "local=\(local) barVisible=\(visible) outputNameInBar=\(matchingLabel)"
+        return "local=\(local) barVisible=\(visible) nativeOutputNameInBar=\(matchingLabel)"
     }
 }
 
@@ -969,7 +970,7 @@ private final class MiniPlayerStartupTicker: NSObject {
     @objc func tick() { MiniPlayerStartupResume.sampleBar() }
 }
 
-private final class MiniPlayerStableOutput {
+private final class MiniPlayerStableOutput: NSObject {
     private struct Port: Equatable {
         let name: String
         let icon: String
@@ -1051,13 +1052,30 @@ private final class MiniPlayerStableOutput {
     private var maskedViews: [MaskedView] = []
     private var routeObserver: NSObjectProtocol?
     private var pendingRouteCheck: DispatchWorkItem?
+    private var pendingProbe: DispatchWorkItem?
+    private var remainingProbes = 0
+    private var nativeRows = false
+    private var previousReady = false
+    private var previousIconReady = false
+    private var lastProbeState: String?
+    private let watchedGestures = NSHashTable<UIGestureRecognizer>.weakObjects()
+    private var swipeTime: TimeInterval = 0
+    private var swipeLeft = true
+
+    static func isTemporary(_ view: UIView) -> Bool {
+        guard let presentation else { return false }
+        return view.isDescendant(of: presentation.overlay)
+    }
 
     static func observe(_ state: NSObject?, duringLaunch: Bool) {
         guard duringLaunch || presentation != nil,
               let state, let newTrack = Track(state: state), track != newTrack else { return }
         track = newTrack
         if let presentation {
-            presentation.renderTrack(newTrack)
+            presentation.previousReady = false
+            if presentation.nativeRows { presentation.renderedTrack = newTrack }
+            else { presentation.renderTrack(newTrack) }
+            presentation.scheduleProbe(remaining: 6)
             if presentation.renderedPort == nil { presentation.refreshPresentation() }
         }
     }
@@ -1112,6 +1130,11 @@ private final class MiniPlayerStableOutput {
         writeDebugLog("[MiniPlayerStartup] stable_output_installed anchor=\(anchor) save_slot=\(includesSaveSlot) right=\(Int(iconRight.rounded()))")
     }
 
+    static func barDidAppear(_ bar: UIView) {
+        guard presentation?.bar === bar else { return }
+        presentation?.scheduleProbe(remaining: 8)
+    }
+
     static func barDidLayOut(_ bar: UIView) {
         guard presentation?.bar === bar else { return }
         presentation?.refreshPresentation()
@@ -1137,9 +1160,13 @@ private final class MiniPlayerStableOutput {
     }
 
     static func nativeControlDidMove(_ view: UIView) {
+        if view.window != nil {
+            MiniPlayerStartupTrace.logConnect("connect_view_attached class=\(NSStringFromClass(type(of: view)))")
+        }
         guard let presentation, presentation.renderedPort != nil, let bar = presentation.bar,
               view.isDescendant(of: bar), isNativeControl(view) else { return }
         presentation.mask(view)
+        presentation.scheduleProbe(remaining: 5)
     }
 
     static func activeEntityDidChange(_ entity: NSObject?) {
@@ -1159,7 +1186,11 @@ private final class MiniPlayerStableOutput {
             writeDebugLog("[MiniPlayerStartupTrace] connect_entity state=\(entityState)")
         }
         remotePlayback = isLocal == false
-        if remotePlayback { stop() }
+        if remotePlayback {
+            stop()
+        } else if isLocal == true {
+            presentation?.scheduleProbe(remaining: 10)
+        }
     }
 
     private static func stop() {
@@ -1172,8 +1203,10 @@ private final class MiniPlayerStableOutput {
                  textLeft: CGFloat, iconRight: CGFloat, iconCenterY: CGFloat) {
         self.bar = bar
         iconFont = Self.iconFont(size: 24)
-        titleColor = titleLabel?.textColor ?? .white
-        artistColor = titleColor.withAlphaComponent(0.70)
+        let color = titleLabel?.textColor ?? UIColor.white
+        titleColor = color
+        artistColor = color.withAlphaComponent(0.70)
+        super.init()
         let textFont = titleLabel?.font ?? UIFont(name: "SpotifyMixUI-Regular", size: 14) ?? .systemFont(ofSize: 14)
         artist.font = textFont
         artist.textColor = artistColor
@@ -1195,6 +1228,7 @@ private final class MiniPlayerStableOutput {
         caption.spacing = 4
         let labels = UIStackView(arrangedSubviews: [title, artist, caption])
         labels.axis = .vertical
+        labels.clipsToBounds = true
         labels.spacing = 1
         artist.isHidden = true
         captionIcon.translatesAutoresizingMaskIntoConstraints = false
@@ -1257,11 +1291,38 @@ private final class MiniPlayerStableOutput {
         if !local, !track.artist.isEmpty {
             text.append(NSAttributedString(string: " • " + track.artist, attributes: [.foregroundColor: artistColor]))
         }
+        // Before Connect is ready, only animate a confirmed track change that
+        // follows an actual horizontal swipe. A tap, auto-advance or route
+        // switch must not synthesize a transition.
+        if !nativeRows, swipeTime > 0, ProcessInfo.processInfo.systemUptime - swipeTime < 0.85,
+           title.attributedText?.string != text.string, !UIAccessibility.isReduceMotionEnabled {
+            let transition = CATransition()
+            transition.type = .push
+            transition.subtype = swipeLeft ? .fromRight : .fromLeft
+            transition.duration = 0.24
+            transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            title.layer.add(transition, forKey: "eevee.trackSwipe")
+            MiniPlayerStartupTrace.logConnect("temporary_title_swipe")
+        }
+        swipeTime = 0
         title.attributedText = text
     }
 
     private func renderPort(_ port: Port?) {
-        guard renderedPort != port else { return }
+        guard Self.presentation === self, renderedPort != port else { return }
+        pendingProbe?.cancel()
+        pendingProbe = nil
+        previousReady = false
+        previousIconReady = false
+        remainingProbes = 0
+        lastProbeState = nil
+        swipeTime = 0
+        if nativeRows {
+            // Keep the two-row disconnect fallback if the local title is still combined.
+            if port != nil || nativeTrackLabelsAreReady() { Self.stop(); return }
+            nativeRows = false
+            title.superview?.isHidden = false
+        }
         renderedPort = port
         UIView.performWithoutAnimation {
             // A route change can leave the track unchanged. Rebuild both rows
@@ -1288,6 +1349,7 @@ private final class MiniPlayerStableOutput {
             captionIcon.image = image(port.captionIcon, size: 12, fallback: symbol)
             bar?.layoutIfNeeded()
             maskNativeViews()
+            scheduleProbe(remaining: 40)
         }
     }
 
@@ -1317,6 +1379,176 @@ private final class MiniPlayerStableOutput {
         } else {
             maskNativeViews()
         }
+    }
+
+    // Observe Spotify's recognizers without installing a competing recognizer,
+    // changing delegates or taking over scrolling.
+    private func watchSwipes(in view: UIView) {
+        guard !nativeRows, let gestures = view.gestureRecognizers else { return }
+        for gesture in gestures where gesture is UIPanGestureRecognizer || gesture is UISwipeGestureRecognizer {
+            guard !watchedGestures.contains(gesture) else { continue }
+            watchedGestures.add(gesture)
+            gesture.addTarget(self, action: #selector(observeSwipe(_:)))
+        }
+    }
+
+    private func unwatchSwipes() {
+        for gesture in watchedGestures.allObjects {
+            gesture.removeTarget(self, action: #selector(observeSwipe(_:)))
+        }
+        watchedGestures.removeAllObjects()
+    }
+
+    @objc private func observeSwipe(_ gesture: UIGestureRecognizer) {
+        guard Self.presentation === self, !nativeRows, let bar, let source = gesture.view,
+              source.isDescendant(of: bar) else { return }
+        if gesture.state == .cancelled || gesture.state == .failed { swipeTime = 0; return }
+        if let pan = gesture as? UIPanGestureRecognizer {
+            let delta = pan.translation(in: bar)
+            guard abs(delta.x) > 6, abs(delta.x) > abs(delta.y) else { return }
+            swipeLeft = delta.x < 0
+        } else if let swipe = gesture as? UISwipeGestureRecognizer {
+            guard swipe.direction == .left || swipe.direction == .right else { return }
+            swipeLeft = swipe.direction == .left
+        } else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - swipeTime > 0.85 {
+            MiniPlayerStartupTrace.logConnect("horizontal_swipe temporary=true")
+            scheduleProbe(remaining: 6)
+        }
+        swipeTime = now
+    }
+
+    // Probe only while the startup display covers native content. Delayed
+    // callbacks can restart a short check even after the initial window.
+    private func scheduleProbe(remaining: Int) {
+        guard Self.presentation === self, renderedPort != nil else { return }
+        remainingProbes = max(remainingProbes, remaining)
+        guard pendingProbe == nil, remainingProbes > 0 else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, Self.presentation === self else { return }
+            self.pendingProbe = nil
+            self.remainingProbes -= 1
+            self.probeNativeOutput()
+        }
+        pendingProbe = work
+        let confirming = previousReady && (!nativeRows || previousIconReady)
+        let delay = confirming ? 60 : (remainingProbes > 20 ? 160 : 350)
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay), execute: work)
+    }
+
+    private func probeNativeOutput() {
+        guard let bar, let port = renderedPort, let track = renderedTrack else { return }
+        guard bar.window != nil, UIApplication.shared.applicationState == .active else {
+            previousReady = false
+            previousIconReady = false
+            return
+        }
+        if Self.hasAttachedVideo(in: bar) || Self.remotePlayback { Self.stop(); return }
+        guard pendingRouteCheck == nil, Port.current() == port else {
+            previousReady = false
+            previousIconReady = false
+            scheduleProbe(remaining: 0)
+            return
+        }
+        let host = Self.contentHost(in: bar)
+        let nameRect = outputName.convert(outputName.bounds, to: host)
+        let titleRect = title.convert(title.bounds, to: host)
+        let iconRect = outputIcon.convert(outputIcon.bounds, to: host)
+        var hasTitle = nativeRows
+        var hasDevice = nativeRows
+        var hasIcon = Self.hideConnectButton
+        var titleFound = false
+        var deviceFound = false
+        var hasInformation = false
+        var hasConnectInfo = false
+        var stack = bar.subviews
+        while let view = stack.popLast() {
+            // Ignore our layer masks, but never accept our own fallback as proof.
+            guard view !== overlay, !view.isHidden, view.alpha > 0.95,
+                  (view.layer.presentation()?.opacity ?? 1) > 0.95 else { continue }
+            if let controller = view.next as? UIViewController {
+                if Self.classIs(controller, Self.informationClass) { hasInformation = true }
+                if Self.classIs(controller, Self.connectInformationClass) { hasConnectInfo = true }
+            }
+            if !hasIcon, Self.isNativeControl(view), !iconRect.isEmpty {
+                hasIcon = nativeIconReady(view, in: host, target: iconRect, port: port)
+            }
+            if let label = view as? UILabel, !nativeRows, !label.bounds.isEmpty, let value = label.text {
+                let frame = label.convert(label.bounds, to: host)
+                if value == track.title || value.hasPrefix(track.title + " • ")
+                    || value.hasPrefix(track.title + " · ") {
+                    titleFound = true
+                    if !titleRect.isEmpty, abs(frame.minY - titleRect.minY) < 5,
+                       abs(frame.minX - titleRect.minX) < 6 { hasTitle = true }
+                }
+                if value.localizedCaseInsensitiveContains(port.name) {
+                    deviceFound = true
+                    if !nameRect.isEmpty, abs(frame.midY - nameRect.midY) < 5,
+                       abs(frame.minX - nameRect.minX) < 22 { hasDevice = true }
+                }
+            }
+            stack.append(contentsOf: view.subviews)
+        }
+        if UserDefaults.debugLoggingEnabled {
+            let state = "title=\(hasTitle) device=\(hasDevice) icon=\(hasIcon)"
+                + " titleFound=\(titleFound) deviceFound=\(deviceFound) info=\(hasInformation)"
+                + " connectInfo=\(hasConnectInfo) nativeRows=\(nativeRows) gestures=\(watchedGestures.count)"
+            if state != lastProbeState {
+                lastProbeState = state
+                MiniPlayerStartupTrace.logConnect("native_ready \(state)")
+            }
+        }
+        let interacting = watchedGestures.allObjects.contains { $0.state == .began || $0.state == .changed }
+        let ready = hasTitle && hasDevice && !interacting && title.layer.animation(forKey: "eevee.trackSwipe") == nil
+            && ProcessInfo.processInfo.systemUptime - swipeTime > 0.4
+        if ready && previousReady {
+            if hasIcon && previousIconReady {
+                Self.stop()
+                writeDebugLog("[MiniPlayerStartup] stable_output_external_handoff")
+                return
+            }
+            if !nativeRows {
+                // Leave the small icon alone while Spotify finishes its fade.
+                // Song paging is now entirely handled by the native controller.
+                nativeRows = true
+                unwatchSwipes()
+                UIView.performWithoutAnimation {
+                    title.superview?.isHidden = true
+                    restoreMasks { !Self.isNativeControl($0) }
+                    maskNativeViews()
+                }
+                writeDebugLog("[MiniPlayerStartup] stable_output_rows_handoff")
+            }
+        }
+        if ready && (!previousReady || (hasIcon && !previousIconReady)) {
+            remainingProbes = max(remainingProbes, 1)
+        }
+        previousReady = ready
+        previousIconReady = hasIcon
+        scheduleProbe(remaining: 0)
+    }
+
+    private func nativeIconReady(_ root: UIView, in host: UIView, target: CGRect, port: Port) -> Bool {
+        var stack = [root]
+        while let view = stack.popLast() {
+            guard !view.isHidden, view.alpha > 0.95,
+                  (view.layer.presentation()?.opacity ?? 1) > 0.95 else { continue }
+            let frame = view.convert(view.bounds, to: host)
+            if !frame.isEmpty, abs(frame.midX - target.midX) < 4, abs(frame.midY - target.midY) < 4 {
+                let color: UIColor?
+                if let label = view as? UILabel, label.text == port.icon { color = label.textColor }
+                else if let image = view as? UIImageView, image.image != nil { color = image.tintColor }
+                else { color = nil }
+                if let color {
+                    var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+                    if color.resolvedColor(with: view.traitCollection).getRed(&red, green: &green, blue: &blue, alpha: &alpha),
+                       alpha > 0.95, green > red + 0.2, green > blue + 0.15 { return true }
+                }
+            }
+            stack.append(contentsOf: view.subviews)
+        }
+        return false
     }
 
     private func nativeTrackLabelsAreReady() -> Bool {
@@ -1359,17 +1591,26 @@ private final class MiniPlayerStableOutput {
         if maskedViews.contains(where: { $0.view?.isDescendant(of: bar) != true }) {
             restoreMasks { !$0.isDescendant(of: bar) }
         }
+        watchSwipes(in: bar)
         for view in bar.subviews { maskNativeControls(in: view) }
     }
 
     private func maskNativeControls(in view: UIView) {
         guard view !== overlay else { return }
+        watchSwipes(in: view)
         if Self.isNativeControl(view) {
             if renderedPort != nil { mask(view) }
             return
         }
+        if nativeRows {
+            for child in view.subviews { maskNativeControls(in: child) }
+            return
+        }
         if let controller = view.next as? UIViewController, controller.viewIfLoaded === view,
            Self.classIs(controller, Self.informationClass) || Self.classIs(controller, Self.connectInformationClass) {
+            if let scroller = view.eeveeFirst(UIScrollView.self, where: { _ in true }) {
+                watchSwipes(in: scroller)
+            }
             mask(view)
             return
         }
@@ -1416,6 +1657,10 @@ private final class MiniPlayerStableOutput {
     }
 
     private func restoreNativeViews() {
+        pendingProbe?.cancel()
+        pendingProbe = nil
+        pendingRouteCheck?.cancel()
+        unwatchSwipes()
         UIView.performWithoutAnimation {
             restoreMasks { _ in true }
             overlay.removeFromSuperview()
@@ -1589,13 +1834,14 @@ class MiniPlayerStartupConnectIntegrationHook: ClassHook<NSObject> {
     static let targetName = "_TtC23Connect_EntryPointsImpl37ConnectUINowPlayingBarIntegrationImpl"
 
     func aggregator(_ aggregator: NSObject, didUpdateActiveConnectEntity entity: NSObject?) {
+        let received = ProcessInfo.processInfo.systemUptime
         orig.aggregator(aggregator, didUpdateActiveConnectEntity: entity)
         if Thread.isMainThread {
-            MiniPlayerStartupTrace.logConnect("connect_entity_callback entity_available=\(entity != nil)")
+            MiniPlayerStartupTrace.logConnect("connect_entity_callback entity_available=\(entity != nil) delivery_ms=\(Int((ProcessInfo.processInfo.systemUptime - received) * 1000))")
             MiniPlayerStableOutput.activeEntityDidChange(entity)
         } else {
             DispatchQueue.main.async {
-                MiniPlayerStartupTrace.logConnect("connect_entity_callback entity_available=\(entity != nil)")
+                MiniPlayerStartupTrace.logConnect("connect_entity_callback entity_available=\(entity != nil) delivery_ms=\(Int((ProcessInfo.processInfo.systemUptime - received) * 1000))")
                 MiniPlayerStableOutput.activeEntityDidChange(entity)
             }
         }
@@ -1662,6 +1908,7 @@ class MiniPlayerStartupBarHook: ClassHook<UIViewController> {
         orig.viewDidAppear(animated)
         if let view = target.viewIfLoaded {
             MiniPlayerStartupResume.observeBar(target, view: view)
+            MiniPlayerStableOutput.barDidAppear(view)
         }
     }
 }
