@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreFoundation
 import CoreText
 import Darwin
 import EeveeSpotifyC
@@ -36,9 +37,7 @@ enum MiniPlayerStartupResume {
         MiniPlayerLocalRoute.install()
         MiniPlayerStartupResumeGroup().activate()
         MiniPlayerStableOutputHooks().activate()
-        if UserDefaults.debugLoggingEnabled {
-            MiniPlayerConnectTapTraceHooks().activate()
-        }
+        if UserDefaults.debugLoggingEnabled { MiniPlayerConnectTapTraceHooks().activate() }
     }
 
     static func observeNativePlayer(_ observable: AnyObject) {
@@ -95,6 +94,7 @@ enum MiniPlayerStartupResume {
         bar = view
         guard !samplingStarted else { return }
         samplingStarted = true
+        MiniPlayerConnectIntent.arm(view)
         MiniPlayerStartupTrace.start(on: view)
         sampleBar()
     }
@@ -695,7 +695,7 @@ private final class MiniPlayerStartupTrace {
         let trace = MiniPlayerStartupTrace(bar: bar)
         active = trace
         MiniPlayerLocalRoute.beginTrace()
-        writeDebugLog("[MiniPlayerStartupTrace] connect_timeline version=6")
+        writeDebugLog("[MiniPlayerStartupTrace] connect_timeline version=7")
         DispatchQueue.main.async { trace.sample() }
     }
 
@@ -709,7 +709,7 @@ private final class MiniPlayerStartupTrace {
                   $0.phase == .ended && button.bounds.contains($0.location(in: button))
               }) else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        guard now - trace.startedAt < 15 else { return }
+        guard now - trace.startedAt < 22 else { return }
 
         trace.tapNumber += 1
         let shown = trace.presentedController(in: window)
@@ -766,6 +766,9 @@ private final class MiniPlayerStartupTrace {
     private var lastPageOffset: CGFloat?
     private var scrolling = false
 
+    private var lastMarquee = ""
+    private weak var marqueeLabel: UILabel?
+
     private func sampleGeometry(_ bar: UIView) {
         var fields: [String] = []
         var offset: CGFloat?
@@ -782,6 +785,15 @@ private final class MiniPlayerStartupTrace {
                let role = MiniPlayerStableOutput.labelRole(label) {
                 let rect = label.convert(label.bounds, to: bar)
                 if rect.intersects(bar.bounds) {
+                    if role == "track" && rect.width > bar.bounds.width * 0.55 {
+                        let replaced = marqueeLabel !== label
+                        marqueeLabel = label
+                        let state = "layerAnimations=\(label.layer.animationKeys()?.count ?? 0) parentAnimations=\(label.superview?.layer.animationKeys()?.count ?? 0)"
+                        if replaced || lastMarquee != state {
+                            lastMarquee = state
+                            Self.logConnect("long_title changed=\(replaced) \(state)")
+                        }
+                    }
                     fields.append(role + String(format: "(x=%.1f y=%.1f w=%.1f h=%.1f font=%.1f)",
                         Double(rect.minX), Double(rect.minY), Double(rect.width), Double(rect.height), Double(label.font.pointSize)))
                 }
@@ -806,7 +818,7 @@ private final class MiniPlayerStartupTrace {
     private func sample() {
         guard let bar, UserDefaults.debugLoggingEnabled else { return }
         let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
-        guard elapsed < 15 || !pendingTaps.isEmpty else { return }
+        guard elapsed < 22 || !pendingTaps.isEmpty else { return }
         if let window = bar.window {
             let stamp = Int(elapsed * 1000)
             sampleConnectPresentation(in: window, stamp: stamp)
@@ -835,7 +847,7 @@ private final class MiniPlayerStartupTrace {
                 lastActionBinding = binding
                 writeDebugLog("[MiniPlayerStartupTrace] +\(stamp)ms connect_action_binding \(binding)")
             }
-        } else if elapsed >= 15 {
+        } else if elapsed >= 22 {
             pendingTaps.removeAll()
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { self.sample() }
@@ -850,6 +862,7 @@ private final class MiniPlayerStartupTrace {
         let now = ProcessInfo.processInfo.systemUptime
         pendingTaps.removeAll { tap in
             guard now - tap.time >= 2 else { return false }
+            if tap.number == tapNumber && MiniPlayerConnectIntent.waiting { return false }
             writeDebugLog("[MiniPlayerStartupTrace] +\(stamp)ms connect_tap #\(tap.number) no_presentation_attributed_within_2s")
             return true
         }
@@ -1023,6 +1036,17 @@ private enum MiniPlayerLocalRoute {
     private static var lastStatus = ""
     private static var firstOutput: TimeInterval?
     private static var refreshed = false
+    private static weak var deliveredTo: NSObject?
+    private static weak var deliveredBy: AnyObject?
+    static func receivedLocal(_ source: AnyObject, observer: NSObject, hasDevice: Bool) {
+        deliveredBy = hasDevice ? source : nil
+        deliveredTo = hasDevice ? observer : nil
+        MiniPlayerStartupTrace.logConnect("local_event available=\(hasDevice) sinceActivationMs=\(Int((ProcessInfo.processInfo.systemUptime - start) * 1000))")
+    }
+    static var readyForTap: Bool {
+        guard let local = get(manager, "localEntity") else { return false }
+        return get(local, "localAudioOutput") != nil
+    }
     static let start = ProcessInfo.processInfo.systemUptime
 
     // The manager is a Swift root class, not an NSObject subclass. Inspect
@@ -1107,7 +1131,7 @@ private enum MiniPlayerLocalRoute {
         if name?.isEmpty == false, firstOutput == nil { firstOutput = ProcessInfo.processInfo.systemUptime }
         if UserDefaults.debugLoggingEnabled {
             let first = firstOutput.map { Int(($0 - start) * 1000) } ?? -1
-            let status = "manager=\(manager != nil) local=\(local != nil) output=\(output != nil) firstNameSinceActivationMs=\(first) matches=\(matches) remote=\(remote)"
+            let status = "observer=\(integration != nil) active=\(active != nil) manager=\(manager != nil) local=\(local != nil) output=\(output != nil) firstNameSinceActivationMs=\(first) matches=\(matches) remote=\(remote)"
             if status != lastStatus {
                 lastStatus = status
                 MiniPlayerStartupTrace.logConnect("local_route \(status)")
@@ -1117,6 +1141,12 @@ private enum MiniPlayerLocalRoute {
         // The manager, playback destination and device list are never modified.
         if refresh, !refreshed, matches, !remote, let manager, let integration, let local,
            flag(local, "isSelf") == true {
+            // Do not redeliver the same callback and restart a scrolling title.
+            if deliveredBy === manager && deliveredTo === integration {
+                refreshed = true
+                MiniPlayerStartupTrace.logConnect("bar_local_refresh_skipped already_delivered")
+                return Snapshot(remote: remote, name: name)
+            }
             let selector = NSSelectorFromString("aggregator:didUpdateLocalDevice:")
             if let method = class_getInstanceMethod(type(of: integration), selector),
                let encoding = method_getTypeEncoding(method), String(cString: encoding) == "v32@0:8@16@24" {
@@ -1141,6 +1171,8 @@ private final class MiniPlayerLabelEdit {
     private let secondText: String?
     private let oldMask: CALayer?
     private let mask = CALayer()
+    private var shiftedCenter: CGFloat?
+    private var savedCenter: CGFloat = 0
     private let token = UUID().uuidString
     private let value: String
 
@@ -1157,6 +1189,31 @@ private final class MiniPlayerLabelEdit {
         if ownsText { second?.layer.mask = mask }
     }
 
+    // In build 920002054 the two-line title starts at 10pt. The connected
+    // header starts at 12pt. Move only the title, never its scrolling parent.
+    func align(in bar: UIView) {
+        guard let label, let second, label.isDescendant(of: bar),
+              second.isDescendant(of: bar), label.transform.isIdentity else { return }
+        let top = label.convert(label.bounds, to: bar)
+        let bottom = second.convert(second.bounds, to: bar)
+        guard abs(top.minY - 10) < 0.4, abs(bottom.minY - 28) < 0.4,
+              abs(top.height - 18) < 0.4 else { return }
+        savedCenter = label.center.y
+        label.center.y += 12 - top.minY
+        shiftedCenter = label.center.y
+    }
+
+    func keep(in bar: UIView) -> Bool {
+        guard let second, second.isDescendant(of: bar), secondText == second.text,
+              ownsText else { return false }
+        if second.layer.mask == nil || second.layer.mask === oldMask {
+            second.layer.mask = mask
+        }
+        guard second.layer.mask === mask else { return false }
+        align(in: bar)
+        return true
+    }
+
     var ownsText: Bool {
         guard let text = label?.attributedText, text.length > 0, text.string == value else { return false }
         return (text.attribute(Self.key, at: 0, effectiveRange: nil) as? String) == token
@@ -1167,6 +1224,10 @@ private final class MiniPlayerLabelEdit {
     }
 
     func restore() {
+        if let label, let shiftedCenter, abs(label.center.y - shiftedCenter) < 0.01,
+           ownsText || label.text == original?.string {
+            label.center.y = savedCenter
+        }
         if ownsText { label?.attributedText = original }
         if second?.layer.mask === mask { second?.layer.mask = oldMask }
     }
@@ -1284,6 +1345,10 @@ private final class MiniPlayerStableOutput: NSObject {
     private var lastProbeState: String?
     private var updating = false
     private var cellEdits: [MiniPlayerLabelEdit] = []
+    private var rowObserver: CFRunLoopObserver?
+    private weak var carousel: UICollectionView?
+    private var lastPlayback: Bool?
+    private var rowDeadline: TimeInterval = 0
     private var captionEdit: MiniPlayerLabelEdit?
     private var buttonGlyph: MiniPlayerLabelEdit?
     private var buttonEdit: MiniPlayerIconEdit?
@@ -1322,8 +1387,16 @@ private final class MiniPlayerStableOutput: NSObject {
     }
 
     static func observe(_ state: NSObject?, duringLaunch: Bool) {
-        guard duringLaunch || presentation != nil,
-              let state, let newTrack = Track(state: state), track != newTrack else { return }
+        guard duringLaunch || presentation != nil, let state else { return }
+        if let renderer = presentation, !renderer.nativeRows {
+            if UserDefaults.debugLoggingEnabled, let paused = MiniPlayerLocalRoute.flag(state, "paused"),
+               renderer.lastPlayback != paused {
+                renderer.lastPlayback = paused
+                MiniPlayerStartupTrace.logConnect("playback paused=\(paused)")
+            }
+            renderer.checkRows()
+        }
+        guard let newTrack = Track(state: state), track != newTrack else { return }
         track = newTrack
         MiniPlayerStartupTrace.logConnect("track_changed nativeCarousel=true")
         presentation?.scheduleProbe(remaining: 6)
@@ -1375,6 +1448,7 @@ private final class MiniPlayerStableOutput: NSObject {
         )
         presentation = renderer
         renderer.renderPort(port)
+        renderer.watchRows()
         let anchor = nativeSlot != nil ? "connect" : playRect != nil ? "play" : "bar"
         writeDebugLog("[MiniPlayerStartup] stable_output_installed anchor=\(anchor) save_slot=\(includesSaveSlot) right=\(Int(iconRight.rounded()))")
     }
@@ -1485,6 +1559,7 @@ private final class MiniPlayerStableOutput: NSObject {
 
     deinit {
         pendingRouteCheck?.cancel()
+        if let rowObserver { CFRunLoopObserverInvalidate(rowObserver) }
         if let routeObserver { NotificationCenter.default.removeObserver(routeObserver) }
     }
 
@@ -1554,17 +1629,65 @@ private final class MiniPlayerStableOutput: NSObject {
     // While Spotify still supplies a two-line local cell, put both strings
     // into its own top label. Keep every page in the native collection view:
     // no second title, custom gesture recognizer or deferred push animation.
+    // Catch updates that do not trigger cell layout, including play/pause.
+    // Cover common modes (tracking included) without polling the whole window.
+    private func watchRows() {
+        guard Self.presentation === self, !nativeRows, rowObserver == nil else { return }
+        rowDeadline = ProcessInfo.processInfo.systemUptime + 8
+        let activities = CFRunLoopActivity.beforeWaiting.rawValue | CFRunLoopActivity.exit.rawValue
+        let observer = CFRunLoopObserverCreateWithHandler(nil, activities, true, 1000) { [weak self] _, _ in
+            guard let self else { return }
+            if ProcessInfo.processInfo.systemUptime >= self.rowDeadline || self.bar == nil {
+                self.endRowWatch()
+                return
+            }
+            self.checkRows()
+        }
+        rowObserver = observer
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+    }
+
+    private func endRowWatch() {
+        if let rowObserver { CFRunLoopObserverInvalidate(rowObserver) }
+        rowObserver = nil
+    }
+
+    private func checkRows() {
+        guard Self.presentation === self, !nativeRows, !updating, renderedPort != nil,
+              let bar, bar.window != nil, let carousel, carousel.isDescendant(of: bar) else { return }
+        updating = true
+        defer { updating = false }
+        UIView.performWithoutAnimation {
+            for cell in carousel.subviews where Self.isInfoCell(cell) && !cell.isHidden {
+                formatCell(cell)
+            }
+        }
+    }
+
     private func formatCell(_ root: UIView) {
         guard !nativeRows, renderedPort != nil, let bar, root.isDescendant(of: bar) else { return }
+        if carousel.map({ root.isDescendant(of: $0) }) != true {
+            var parent = root.superview
+            while let view = parent {
+                if let collection = view as? UICollectionView { carousel = collection; break }
+                parent = view.superview
+            }
+        }
+        var retained = false
         cellEdits.removeAll { edit in
-            guard let label = edit.label, label.isDescendant(of: bar), edit.valid,
-                  edit.second?.isDescendant(of: bar) == true else {
+            guard let label = edit.label, label.isDescendant(of: bar) else {
                 edit.restore()
                 return true
             }
-            return false
+            guard label.isDescendant(of: root) else { return false }
+            if edit.keep(in: bar) {
+                retained = true
+                return false
+            }
+            edit.restore()
+            return true
         }
-        if cellEdits.contains(where: { $0.label?.isDescendant(of: root) == true }) { return }
+        if retained { return }
         var stack = [root]
         var lines: [UILabel] = []
         while let view = stack.popLast() {
@@ -1589,7 +1712,11 @@ private final class MiniPlayerStableOutput: NSObject {
         let color = lower.textColor ?? UIColor.white.withAlphaComponent(0.7)
         text.append(NSAttributedString(string: " • " + by, attributes: [.foregroundColor: color, .font: top.font as Any]))
         let edit = MiniPlayerLabelEdit(top, text: text, second: lower)
-        if edit.valid { cellEdits.append(edit) } else { edit.restore() }
+        if edit.valid {
+            edit.align(in: bar)
+            cellEdits.append(edit)
+            MiniPlayerStartupTrace.logConnect("row_combined y=\(top.convert(top.bounds, to: bar).minY) width=\(Int(first.width))")
+        } else { edit.restore() }
     }
 
     private func restoreCells(in root: UIView? = nil) {
@@ -1753,6 +1880,7 @@ private final class MiniPlayerStableOutput: NSObject {
         // the information controller or any of its paging/gesture ancestors.
         if deviceReady && !nativeRows {
             nativeRows = true
+            endRowWatch()
             restoreCells()
             MiniPlayerStartupTrace.logConnect("native_caption_ready")
         }
@@ -1866,6 +1994,7 @@ private final class MiniPlayerStableOutput: NSObject {
     }
 
     private func restoreNativeViews() {
+        endRowWatch()
         pendingProbe?.cancel()
         pendingProbe = nil
         pendingRouteCheck?.cancel()
@@ -1961,25 +2090,129 @@ private final class MiniPlayerStableOutput: NSObject {
     }
 }
 
-struct MiniPlayerStableOutputHooks: HookGroup {}
+// Only replay an actual early Connect tap, once, on the same visible bar.
+// Leave the original action untouched. Any further navigation cancels the request.
+private enum MiniPlayerConnectIntent {
+    private static weak var bar: UIView?
+    private static var expires: TimeInterval = 0
+    static var waiting: Bool { pending != nil }
+    private static var pending: Request?
+    private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    private final class Request {
+        weak var window: UIWindow?
+        weak var root: UIViewController?
+        let deadline: TimeInterval
+        let route: String?
+        var readySince: TimeInterval?
+        init(_ window: UIWindow, until deadline: TimeInterval) {
+            self.window = window
+            root = window.rootViewController
+            self.deadline = deadline
+            route = AVAudioSession.sharedInstance().currentRoute.outputs.first?.uid
+        }
+    }
+
+    static func arm(_ view: UIView) {
+        bar = view
+        expires = now + 6
+    }
+
+    static func cancel(_ reason: String) {
+        guard pending != nil else { return }
+        pending = nil
+        MiniPlayerStartupTrace.logConnect("connect_deferred cancelled=\(reason)")
+    }
+
+    static func observe(_ event: UIEvent) {
+        guard pending != nil, event.type == .touches,
+              event.allTouches?.contains(where: { $0.phase == .began }) == true else { return }
+        cancel("new_touch")
+    }
+
+    private static func control(in bar: UIView) -> UIControl? {
+        guard let button = MiniPlayerStableOutput.nativeOutputButton(in: bar) else { return nil }
+        return (button as? UIControl) ?? button.eeveeFirst(UIControl.self, where: { _ in true })
+    }
+
+    static func capture(_ action: Selector, receiver: Any?, sender: Any?, event: UIEvent?) {
+        guard event?.type == .touches, now < expires, action == NSSelectorFromString("didPressButton"),
+              let bar, let window = bar.window, let control = sender as? UIControl,
+              control === Self.control(in: bar), let target = receiver as? NSObject,
+              NSStringFromClass(type(of: target)).hasSuffix(".ConnectButtonView"),
+              window.rootViewController?.presentedViewController == nil,
+              !MiniPlayerLocalRoute.readyForTap else { return }
+        let request = Request(window, until: min(expires + 1, now + 5))
+        pending = request
+        MiniPlayerStartupTrace.logConnect("connect_deferred queued")
+        schedule(request)
+    }
+
+    private static func schedule(_ request: Request) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(80)) { [weak request] in
+            guard let request, pending === request else { return }
+            guard now < request.deadline, let bar, let window = request.window,
+                  let root = request.root, root === window.rootViewController,
+                  bar.window === window, window.isKeyWindow, root.presentedViewController == nil,
+                  UIApplication.shared.applicationState == .active,
+                  request.route == AVAudioSession.sharedInstance().currentRoute.outputs.first?.uid,
+                  MiniPlayerStartupResume.isVisible(bar, in: window) else {
+                cancel("expired_or_context_changed")
+                return
+            }
+            guard MiniPlayerLocalRoute.readyForTap else {
+                request.readySince = nil
+                schedule(request)
+                return
+            }
+            if request.readySince == nil {
+                request.readySince = now
+                MiniPlayerStartupTrace.logConnect("connect_deferred local_output_ready")
+            }
+            guard now - (request.readySince ?? now) >= 0.18,
+                  let button = control(in: bar), button.isEnabled, button.isUserInteractionEnabled,
+                  MiniPlayerStartupResume.isVisible(button, in: window),
+                  (button.layer.presentation()?.opacity ?? button.layer.opacity) > 0.95,
+                  !UserDefaults.nowPlayingBarOptions.hideConnect else {
+                schedule(request)
+                return
+            }
+            let selector = NSSelectorFromString("didPressButton")
+            for candidate in button.allTargets {
+                guard let receiver = candidate.base as? NSObject,
+                      NSStringFromClass(type(of: receiver)).hasSuffix(".ConnectButtonView"),
+                      button.actions(forTarget: receiver, forControlEvent: .touchUpInside)?.contains("didPressButton") == true else { continue }
+                pending = nil
+                MiniPlayerStartupTrace.logConnect("connect_deferred retry_once")
+                button.sendAction(selector, to: receiver, for: nil)
+                return
+            }
+            cancel("binding_changed")
+        }
+    }
+}
 
 struct MiniPlayerConnectTapTraceHooks: HookGroup {}
+struct MiniPlayerStableOutputHooks: HookGroup {}
+
 
 class MiniPlayerConnectTouchHook: ClassHook<UIWindow> {
-    typealias Group = MiniPlayerConnectTapTraceHooks
+    typealias Group = MiniPlayerStableOutputHooks
 
     @objc(sendEvent:)
     func sendEvent(_ event: UIEvent) {
+        MiniPlayerConnectIntent.observe(event)
         MiniPlayerStartupTrace.observeTouch(event, in: target)
         orig.sendEvent(event)
     }
 }
 
 class MiniPlayerConnectActionHook: ClassHook<UIApplication> {
-    typealias Group = MiniPlayerConnectTapTraceHooks
+    typealias Group = MiniPlayerStableOutputHooks
 
     @objc(sendAction:to:from:forEvent:)
     func sendAction(_ action: Selector, to receiver: Any?, from sender: Any?, for event: UIEvent?) -> Bool {
+        MiniPlayerConnectIntent.capture(action, receiver: receiver, sender: sender, event: event)
         let tap = MiniPlayerStartupTrace.actionTap(from: sender)
         if let tap { MiniPlayerStartupTrace.observeAction(tap: tap, action: action, receiver: receiver, stage: "begin") }
         let handled = orig.sendAction(action, to: receiver, from: sender, for: event)
@@ -1989,10 +2222,11 @@ class MiniPlayerConnectActionHook: ClassHook<UIApplication> {
 }
 
 class MiniPlayerConnectPresentationHook: ClassHook<UIViewController> {
-    typealias Group = MiniPlayerConnectTapTraceHooks
+    typealias Group = MiniPlayerStableOutputHooks
 
     @objc(presentViewController:animated:completion:)
     func present(_ destination: UIViewController, animated: Bool, completion: (() -> Void)?) {
+        MiniPlayerConnectIntent.cancel("presentation")
         MiniPlayerStartupTrace.observePresentation(from: target, to: destination)
         orig.present(destination, animated: animated, completion: completion)
     }
@@ -2102,7 +2336,14 @@ class MiniPlayerStartupConnectIntegrationHook: ClassHook<NSObject> {
     func aggregator(_ aggregator: AnyObject, didUpdateLocalDevice device: AnyObject?) {
         orig.aggregator(aggregator, didUpdateLocalDevice: device)
         MiniPlayerLocalRoute.registered(aggregator, observer: target)
+        let observer = target
+        let hasDevice = device != nil
+        let onMain = Thread.isMainThread
+        if onMain {
+            MiniPlayerLocalRoute.receivedLocal(aggregator, observer: observer, hasDevice: hasDevice)
+        }
         DispatchQueue.main.async {
+            if !onMain { MiniPlayerLocalRoute.receivedLocal(aggregator, observer: observer, hasDevice: hasDevice) }
             MiniPlayerStartupTrace.logConnect("connect_local_callback")
             MiniPlayerStableOutput.routeAvailable()
         }
