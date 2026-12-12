@@ -41,6 +41,10 @@ enum MiniPlayerStartupResume {
         if NSClassFromString(MiniPlayerStartupCoverHook.targetName) != nil {
             MiniPlayerStartupCoverGroup().activate()
         }
+        if let cls = NSClassFromString(MiniPlayerStartupPagerHook.targetName),
+           cls is UICollectionView.Type {
+            MiniPlayerStartupPagerGroup().activate()
+        }
         MiniPlayerStableOutputHooks().activate()
         if UserDefaults.debugLoggingEnabled { MiniPlayerConnectTapTraceHooks().activate() }
     }
@@ -760,7 +764,7 @@ private final class MiniPlayerStartupTrace {
         let trace = MiniPlayerStartupTrace(bar: bar)
         active = trace
         MiniPlayerLocalRoute.beginTrace()
-        writeDebugLog("[MiniPlayerStartupTrace] connect_timeline version=8")
+        writeDebugLog("[MiniPlayerStartupTrace] connect_timeline version=9")
         DispatchQueue.main.async { trace.sample() }
     }
 
@@ -1409,17 +1413,28 @@ private final class MiniPlayerStableOutput: NSObject {
     private var pendingRouteCheck: DispatchWorkItem?
     private var pendingProbe: DispatchWorkItem?
     private var remainingProbes = 0
+    private var nativeCaption = false
     private var nativeRows = false
     private var previousReady = false
     private var checkedIconAfterCaption = false
     private var lastProbeState: String?
     private var updating = false
+    // Cache just the last few verified pairs for the short gap between
+    // preview and commit. Never infer the incoming artist from the old page.
+    private struct RowPair: Equatable {
+        let title: String
+        let artist: String
+    }
+    private var rowPairs: [RowPair] = []
+    private var lastFrameState = ""
+    private var lastGateState = ""
+    private var didLogPager = false
+    private var pendingCells: [UIView] = []
     private var cellEdits: [MiniPlayerLabelEdit] = []
     private var stopUpdates: (() -> Void)?
     private var marquee = StartupMarquee()
     private var captionSamples = 0
     private var lastCaptionPoint = CGPoint.zero
-    private weak var settledLabel: UILabel?
     private var rowObserver: CFRunLoopObserver?
     private weak var carousel: UICollectionView?
     private var lastPlayback: Bool?
@@ -1475,6 +1490,10 @@ private final class MiniPlayerStableOutput: NSObject {
         track = newTrack
         presentation?.marquee = StartupMarquee()
         MiniPlayerStartupTrace.logConnect("track_changed nativeCarousel=true")
+        // A page reload can follow the state notification in the same turn.
+        if let renderer = presentation, !renderer.nativeRows {
+            DispatchQueue.main.async { [weak renderer] in renderer?.checkRows() }
+        }
         presentation?.scheduleProbe(remaining: 6)
     }
 
@@ -1530,7 +1549,6 @@ private final class MiniPlayerStableOutput: NSObject {
         )
         presentation = renderer
         renderer.renderPort(port)
-        renderer.watchRows()
         let anchor = nativeSlot != nil ? "connect" : playRect != nil ? "play" : "bar"
         writeDebugLog("[MiniPlayerStartup] stable_output_installed anchor=\(anchor) save_slot=\(includesSaveSlot) right=\(Int(iconRight.rounded()))")
     }
@@ -1673,9 +1691,12 @@ private final class MiniPlayerStableOutput: NSObject {
         pendingProbe?.cancel()
         pendingProbe = nil
         remainingProbes = 0
+        lastGateState = ""
+        lastFrameState = ""
+        rowPairs.removeAll()
         previousReady = false
         captionSamples = 0
-        settledLabel = nil
+        nativeCaption = false
         nativeRows = false
         checkedIconAfterCaption = false
         lastProbeState = nil
@@ -1694,6 +1715,7 @@ private final class MiniPlayerStableOutput: NSObject {
         captionIcon.image = image(port.captionIcon, size: 12, fallback: symbol)
         overlay.layoutIfNeeded()
         refreshPresentation()
+        watchRows()
         scheduleProbe(remaining: 44)
     }
 
@@ -1777,6 +1799,11 @@ private final class MiniPlayerStableOutput: NSObject {
                 }
                 self.checkRows()
             }
+            if UserDefaults.debugLoggingEnabled {
+                link.addAction(to: .afterCATransactionCommit) { [weak self] _, _ in
+                    self?.tracePage()
+                }
+            }
             stopUpdates = { link.isEnabled = false }
             link.isEnabled = true
             return
@@ -1801,11 +1828,82 @@ private final class MiniPlayerStableOutput: NSObject {
         rowObserver = nil
     }
 
+    static func pagerLaidOut(_ pager: UICollectionView) {
+        guard let renderer = presentation, !renderer.nativeRows,
+              let bar = renderer.bar, pager.isDescendant(of: bar) else { return }
+        renderer.carousel = pager
+        if !renderer.didLogPager {
+            renderer.didLogPager = true
+            MiniPlayerStartupTrace.logConnect("native_pager_layout")
+        }
+        renderer.checkRows()
+    }
+
+    // Layout notifications can nest while Spotify swaps a page. Drain one
+    // bounded pass synchronously, without calling layoutIfNeeded on the pager.
+    private func finishUpdating() {
+        defer {
+            pendingCells.removeAll(keepingCapacity: true)
+            updating = false
+        }
+        guard Self.presentation === self, !nativeRows, !pendingCells.isEmpty else { return }
+        let cells = pendingCells
+        pendingCells.removeAll(keepingCapacity: true)
+        UIView.performWithoutAnimation {
+            for cell in cells where !cell.isHidden { formatCell(cell) }
+        }
+    }
+
+    private static func visiblePage(_ cell: UIView, in pager: UICollectionView) -> Bool {
+        guard cell.window != nil, !cell.isHidden, cell.alpha > 0.01,
+              cell.isDescendant(of: pager), !pager.bounds.isEmpty else { return false }
+        let overlap = cell.convert(cell.bounds, to: pager).intersection(pager.bounds)
+        return !overlap.isNull && overlap.width > 1 && overlap.height > 1
+    }
+
+    private static func drawn(_ label: UILabel, inside page: UIView) -> Bool {
+        var current: UIView? = label
+        while let item = current, item !== page {
+            if item.isHidden || item.alpha <= 0.01 { return false }
+            current = item.superview
+        }
+        return current === page && !label.bounds.isEmpty &&
+            label.convert(label.bounds, to: page).intersects(page.bounds)
+    }
+
+    // Observe the committed hierarchy, including frames the slower geometry
+    // sampler misses. Log only changes, never actual track or device strings.
+    private func tracePage() {
+        guard Self.presentation === self, !nativeRows, let pager = carousel,
+              UserDefaults.debugLoggingEnabled else { return }
+        var states: [String] = []
+        for page in pager.subviews where Self.isInfoCell(page) && Self.visiblePage(page, in: pager) {
+            var stack = page.subviews
+            var count = 0
+            var joined = false
+            while let view = stack.popLast() {
+                guard !view.isHidden, view.alpha > 0.01 else { continue }
+                if let label = view as? UILabel, let value = label.text, !value.isEmpty,
+                   (label.font?.pointSize ?? 0) >= 10, Self.drawn(label, inside: page) {
+                    if cellEdits.contains(where: { $0.second === label && $0.valid }) { continue }
+                    count += 1
+                    joined = joined || value.contains(" • ") || value.contains(" · ")
+                } else { stack.append(contentsOf: view.subviews) }
+            }
+            states.append("lines=\(count),joined=\(joined)")
+        }
+        let state = "moving=\(pager.isTracking || pager.isDragging || pager.isDecelerating) pages=[\(states.joined(separator: "|"))]"
+        if state != lastFrameState {
+            lastFrameState = state
+            MiniPlayerStartupTrace.logConnect("committed_rows \(state)")
+        }
+    }
+
     private func checkRows() {
         guard Self.presentation === self, !nativeRows, !updating, renderedPort != nil,
               let bar, bar.window != nil, let carousel, carousel.isDescendant(of: bar) else { return }
         updating = true
-        defer { updating = false }
+        defer { finishUpdating() }
         UIView.performWithoutAnimation {
             for cell in carousel.subviews where Self.isInfoCell(cell) && !cell.isHidden {
                 formatCell(cell)
@@ -1820,6 +1918,8 @@ private final class MiniPlayerStableOutput: NSObject {
     // two-line local layout needs editing while Connect is loading.
     private func formatCell(_ root: UIView) {
         guard !nativeRows, renderedPort != nil, let bar, root.isDescendant(of: bar) else { return }
+        if nativeCaption, let pager = carousel, root.isDescendant(of: pager),
+           !Self.visiblePage(root, in: pager) { return }
         if carousel.map({ root.isDescendant(of: $0) }) != true {
             var parent = root.superview
             while let view = parent {
@@ -1834,7 +1934,7 @@ private final class MiniPlayerStableOutput: NSObject {
                 return true
             }
             guard label.isDescendant(of: root) else { return false }
-            if edit.keep(in: bar) {
+            if edit.second?.isDescendant(of: root) == true, edit.keep(in: bar) {
                 retained = true
                 return false
             }
@@ -1847,8 +1947,8 @@ private final class MiniPlayerStableOutput: NSObject {
         while let view = stack.popLast() {
             guard !view.isHidden, view.alpha > 0.01, view !== overlay else { continue }
             if let label = view as? UILabel, let text = label.text, !text.isEmpty,
-               !label.bounds.isEmpty, label.font.pointSize >= 10,
-               !label.font.fontName.lowercased().contains("spoticon") {
+               let font = label.font, font.pointSize >= 10,
+               !font.fontName.lowercased().contains("spoticon") {
                 lines.append(label)
             } else {
                 stack.append(contentsOf: view.subviews)
@@ -1856,10 +1956,21 @@ private final class MiniPlayerStableOutput: NSObject {
         }
         guard lines.count == 2 else { return }
         lines.sort { $0.convert($0.bounds, to: root).midY < $1.convert($1.bounds, to: root).midY }
+        // A replacement cell may already hold the right strings, but have
+        // zero-sized labels or stale frames until the next layout pass.
+        let known = rowPairs.last { pair in
+            pair.title != pair.artist &&
+            ((lines[0].text == pair.title && lines[1].text == pair.artist) ||
+             ((lines[0].bounds.isEmpty || lines[1].bounds.isEmpty) &&
+              lines[1].text == pair.title && lines[0].text == pair.artist))
+        }
+        if let known, lines[1].text == known.title { lines.swapAt(0, 1) }
         let top = lines[0], lower = lines[1]
         let first = top.convert(top.bounds, to: root), next = lower.convert(lower.bounds, to: root)
         let scrollingTitle = first.width > root.bounds.width && first.intersects(root.bounds)
-        guard next.midY - first.midY > 7, scrollingTitle || abs(first.minX - next.minX) < 6,
+        let laidOut = !first.isEmpty && !next.isEmpty && next.midY - first.midY > 7 &&
+            (scrollingTitle || abs(first.minX - next.minX) < 6)
+        guard laidOut || known != nil,
               let name = top.text, let by = lower.text, by != renderedPort?.name,
               !name.hasSuffix(" • " + by), !name.hasSuffix(" · " + by) else { return }
         guard !name.isEmpty, !by.isEmpty, top.font != nil else { return }
@@ -1872,8 +1983,13 @@ private final class MiniPlayerStableOutput: NSObject {
         let edit = MiniPlayerLabelEdit(top, text: text, second: lower)
         if edit.valid {
             edit.align(in: bar)
+            if laidOut && known == nil {
+                rowPairs.append(RowPair(title: name, artist: by))
+                if rowPairs.count > 4 { rowPairs.removeFirst() }
+            }
+            top.setNeedsDisplay()
             cellEdits.append(edit)
-            MiniPlayerStartupTrace.logConnect("row_combined y=\(top.convert(top.bounds, to: bar).minY) width=\(Int(first.width))")
+            MiniPlayerStartupTrace.logConnect("row_combined cached=\(known != nil) laidOut=\(laidOut) y=\(top.convert(top.bounds, to: bar).minY) width=\(Int(first.width))")
         } else { edit.restore() }
     }
 
@@ -1886,9 +2002,15 @@ private final class MiniPlayerStableOutput: NSObject {
     }
 
     static func cellChanged(_ cell: UIView, reuse: Bool) {
-        guard let presentation, !presentation.updating else { return }
+        guard let presentation, !presentation.nativeRows else { return }
+        if presentation.updating {
+            if !presentation.pendingCells.contains(where: { $0 === cell }) {
+                presentation.pendingCells.append(cell)
+            }
+            return
+        }
         presentation.updating = true
-        defer { presentation.updating = false }
+        defer { presentation.finishUpdating() }
         UIView.performWithoutAnimation {
             if reuse { presentation.restoreCells(in: cell) }
             else { presentation.formatCell(cell) }
@@ -1922,7 +2044,7 @@ private final class MiniPlayerStableOutput: NSObject {
             self.scheduleProbe(remaining: 0)
         }
         pendingProbe = work
-        let confirmingCaption = !nativeRows && (1...3).contains(captionSamples)
+        let confirmingCaption = !nativeCaption && (1...3).contains(captionSamples)
         let delay = (previousReady || confirmingCaption) ? 60 : (remainingProbes > 18 ? 130 : 340)
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay), execute: work)
     }
@@ -1946,7 +2068,7 @@ private final class MiniPlayerStableOutput: NSObject {
             return
         }
         updating = true
-        defer { updating = false }
+        defer { finishUpdating() }
         UIView.performWithoutAnimation {
             let host = Self.contentHost(in: bar)
             if overlay.superview !== host {
@@ -1976,7 +2098,7 @@ private final class MiniPlayerStableOutput: NSObject {
         }
         // Let a real button repaint under the fallback before deciding
         // whether our early glyph is still needed.
-        if nativeRows && !checkedIconAfterCaption {
+        if nativeCaption && !checkedIconAfterCaption {
             checkedIconAfterCaption = true
             buttonEdit?.restore()
             buttonEdit = nil
@@ -2006,7 +2128,8 @@ private final class MiniPlayerStableOutput: NSObject {
                     button = view
                 }
             }
-            if let scroll = view as? UIScrollView {
+            if let scroll = view as? UICollectionView,
+               scroll === carousel || NSStringFromClass(type(of: scroll)).contains("InformationCollectionView") {
                 interacting = interacting || scroll.isTracking || scroll.isDragging || scroll.isDecelerating
             }
             if let cell = view as? UICollectionViewCell, Self.isInfoCell(cell) {
@@ -2049,39 +2172,72 @@ private final class MiniPlayerStableOutput: NSObject {
 
         if let candidate, !interacting, pendingRouteCheck == nil {
             let point = candidate.convert(candidate.bounds, to: host).origin
-            if candidate !== settledLabel || abs(lastCaptionPoint.x - point.x) >= 0.5 ||
+            if captionSamples == 0 || abs(lastCaptionPoint.x - point.x) >= 0.5 ||
                 abs(lastCaptionPoint.y - point.y) >= 0.5 {
                 lastCaptionPoint = point
-                settledLabel = candidate
                 captionSamples = 0
             }
             if sample { captionSamples += 1 }
             deviceReady = captionSamples >= (closeToAnchor ? 2 : 4)
         } else {
-            settledLabel = nil
             captionSamples = 0
         }
         // Make the text handoff independent of the button's fade. Never hide
         // the information controller or any of its paging/gesture ancestors.
-        if !nativeRows { for cell in cells { formatCell(cell) } }
-        let editingVisibleTitle = cellEdits.contains { edit in
-            guard let label = edit.label, edit.valid else { return false }
-            return label.convert(label.bounds, to: bar).intersects(bar.bounds)
+        if !nativeRows {
+            for cell in cells { formatCell(cell) }
         }
-        if deviceReady && !nativeRows && !editingVisibleTitle {
+        // A recycled cell can remain attached and overlap the bar's bounds
+        // even though the pager clips it. Only the actual page can veto release.
+        if !nativeRows && !interacting && candidate != nil, let pager = carousel,
+           !pager.bounds.isEmpty, cells.contains(where: { Self.visiblePage($0, in: pager) }) {
+            cellEdits.removeAll { edit in
+                guard let top = edit.label, let bottom = edit.second,
+                      let page = cells.first(where: { top.isDescendant(of: $0) }),
+                      bottom.isDescendant(of: page), page.isDescendant(of: pager),
+                      Self.visiblePage(page, in: pager) else {
+                    edit.restore()
+                    return true
+                }
+                return false
+            }
+        }
+        let editingVisibleTitle = cellEdits.contains { edit in
+            guard let pager = carousel, let top = edit.label, let bottom = edit.second,
+                  edit.valid, let page = cells.first(where: { top.isDescendant(of: $0) }),
+                  Self.visiblePage(page, in: pager), Self.drawn(top, inside: page),
+                  Self.drawn(bottom, inside: page) else { return false }
+            return true
+        }
+        if sample && UserDefaults.debugLoggingEnabled && !nativeRows {
+            let gate = "candidate=\(candidate != nil) samples=\(min(4, captionSamples)) editing=\(editingVisibleTitle) edits=\(cellEdits.count) interacting=\(interacting) icon=\(nativeIcon)"
+            if gate != lastGateState {
+                lastGateState = gate
+                MiniPlayerStartupTrace.logConnect("caption_gate \(gate)")
+            }
+        }
+        if deviceReady && !nativeCaption {
+            nativeCaption = true
+            MiniPlayerStartupTrace.logConnect("native_caption_ready")
+        }
+        let visiblePageReady = carousel.map { pager in
+            cells.contains { Self.visiblePage($0, in: pager) }
+        } ?? false
+        if nativeCaption && !nativeRows && !interacting && !editingVisibleTitle && visiblePageReady {
             if let carousel {
                 for cell in cells { marquee.observe(cell: cell, bar: bar, carousel: carousel) }
             }
             nativeRows = true
             endRowWatch()
             restoreCells()
-            MiniPlayerStartupTrace.logConnect("native_caption_ready")
+            rowPairs.removeAll()
+            MiniPlayerStartupTrace.logConnect("native_title_ready")
         }
-        if nativeRows || captionEdit?.label !== label || captionEdit?.valid != true {
+        if nativeCaption || captionEdit?.label !== label || captionEdit?.valid != true {
             captionEdit?.restore()
             captionEdit = nil
         }
-        if !nativeRows, captionEdit == nil, let label, (label.text ?? "").isEmpty,
+        if !nativeCaption, captionEdit == nil, let label, (label.text ?? "").isEmpty,
            let value = outputName.text, !value.isEmpty {
             let text = NSAttributedString(string: value, attributes: [
                 .foregroundColor: Self.stockGreen, .font: label.font as Any
@@ -2089,7 +2245,7 @@ private final class MiniPlayerStableOutput: NSObject {
             captionEdit = MiniPlayerLabelEdit(label, text: text)
         }
         let directName = captionEdit?.ownsText == true
-        caption.isHidden = nativeRows || directName
+        caption.isHidden = nativeCaption || directName
 
         if nativeIcon || buttonEdit?.view !== targetImage || buttonEdit?.valid != true {
             buttonEdit?.restore()
@@ -2099,7 +2255,7 @@ private final class MiniPlayerStableOutput: NSObject {
             buttonGlyph?.restore()
             buttonGlyph = nil
         }
-        if !nativeRows, !nativeIcon, buttonEdit == nil, buttonGlyph == nil {
+        if !nativeCaption, !nativeIcon, buttonEdit == nil, buttonGlyph == nil {
             if let targetImage, let image = outputIcon.image {
                 buttonEdit = MiniPlayerIconEdit(targetImage, image: image, color: Self.stockGreen)
             } else if let targetGlyph {
@@ -2112,7 +2268,7 @@ private final class MiniPlayerStableOutput: NSObject {
         let directIcon = buttonEdit?.valid == true || buttonGlyph?.ownsText == true
         // If the native button fades midway through launch, keep the
         // fallback aligned with its slot until the glyph is opaque again.
-        let showNativeIcon = nativeIcon && (nativeRows || targetGlyph?.text == port.icon)
+        let showNativeIcon = nativeIcon && (nativeCaption || targetGlyph?.text == port.icon)
         outputIcon.isHidden = Self.hideConnectButton || showNativeIcon || directIcon
         let coverName = caption.isHidden ? nil : (captionRoot ?? stateRoot)
         let coverIcon = outputIcon.isHidden ? nil : (button ?? Self.nativeOutputButton(in: bar))
@@ -2121,7 +2277,7 @@ private final class MiniPlayerStableOutput: NSObject {
         if let coverIcon, !cells.contains(where: { $0.isDescendant(of: coverIcon) }) { mask(coverIcon) }
 
         if UserDefaults.debugLoggingEnabled {
-            let nameMode = nativeRows ? "spotify" : (directName ? "nativeLabel" : "fallback")
+            let nameMode = nativeCaption ? "spotify" : (directName ? "nativeLabel" : "fallback")
             let iconMode = Self.hideConnectButton ? "hidden" : (showNativeIcon ? "spotify" : (directIcon ? "nativeGlyph" : "fallback"))
             let status = "carousel=native cells=\(cells.count) combined=\(cellEdits.count) caption=\(nameMode) icon=\(iconMode) dragging=\(interacting)"
             if status != lastProbeState {
@@ -2385,6 +2541,20 @@ class MiniPlayerPagingTraceHook: ClassHook<UIViewController> {
     }
 }
 
+// Check the newly centred page in the layout pass that replaces the swipe
+// preview. The pager may reconfigure a visible cell without laying it out.
+struct MiniPlayerStartupPagerGroup: HookGroup {}
+
+class MiniPlayerStartupPagerHook: ClassHook<UICollectionView> {
+    typealias Group = MiniPlayerStartupPagerGroup
+    static let targetName = "_TtC18NowPlaying_BarImpl25InformationCollectionView"
+
+    func layoutSubviews() {
+        orig.layoutSubviews()
+        MiniPlayerStableOutput.pagerLaidOut(target)
+    }
+}
+
 class MiniPlayerStartupCellHook: ClassHook<UICollectionViewCell> {
     typealias Group = MiniPlayerStableOutputHooks
     static let targetName = "_TtC18NowPlaying_BarImpl15InformationCell"
@@ -2392,6 +2562,11 @@ class MiniPlayerStartupCellHook: ClassHook<UICollectionViewCell> {
     func layoutSubviews() {
         orig.layoutSubviews()
         MiniPlayerStableOutput.cellChanged(target, reuse: false)
+    }
+
+    func didMoveToSuperview() {
+        orig.didMoveToSuperview()
+        if target.superview != nil { MiniPlayerStableOutput.cellChanged(target, reuse: false) }
     }
 
     func didMoveToWindow() {
@@ -2412,6 +2587,11 @@ class MiniPlayerStartupCellV2Hook: ClassHook<UICollectionViewCell> {
     func layoutSubviews() {
         orig.layoutSubviews()
         MiniPlayerStableOutput.cellChanged(target, reuse: false)
+    }
+
+    func didMoveToSuperview() {
+        orig.didMoveToSuperview()
+        if target.superview != nil { MiniPlayerStableOutput.cellChanged(target, reuse: false) }
     }
 
     func didMoveToWindow() {
