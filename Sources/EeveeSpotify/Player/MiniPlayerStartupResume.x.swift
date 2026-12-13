@@ -764,7 +764,7 @@ private final class MiniPlayerStartupTrace {
         let trace = MiniPlayerStartupTrace(bar: bar)
         active = trace
         MiniPlayerLocalRoute.beginTrace()
-        writeDebugLog("[MiniPlayerStartupTrace] connect_timeline version=9")
+        writeDebugLog("[MiniPlayerStartupTrace] connect_timeline version=10")
         DispatchQueue.main.async { trace.sample() }
     }
 
@@ -1137,7 +1137,46 @@ private enum MiniPlayerLocalRoute {
         installed = true
     }
 
-    static func beginTrace() { lastStatus = "" }
+    private static var inspected = Set<String>()
+    private static var sources = Set<String>()
+    static func beginTrace() {
+        lastStatus = ""
+        inspected.removeAll()
+        sources.removeAll()
+    }
+
+    // Only class names, relevant selector signatures and code locations.
+    // Never record a device identifier, port name or the contents of a model.
+    static func describe(_ role: String, _ object: AnyObject?) {
+        guard UserDefaults.debugLoggingEnabled, !inspected.contains(role),
+              let object, let cls = object_getClass(object) else { return }
+        inspected.insert(role)
+        var count: UInt32 = 0
+        var signatures: [String] = []
+        let terms = ["output", "device", "local", "route", "entity", "connect", "state",
+                     "render", "caption", "update", "start", "activate", "config", "title"]
+        if let methods = class_copyMethodList(cls, &count) {
+            defer { free(methods) }
+            for i in 0..<Int(count) {
+                let method = methods[i]
+                let name = NSStringFromSelector(method_getName(method))
+                let lower = name.lowercased()
+                if terms.contains(where: { lower.contains($0) }), let enc = method_getTypeEncoding(method) {
+                    signatures.append(name + "=" + String(cString: enc))
+                }
+            }
+        }
+        MiniPlayerStartupTrace.logConnect("native_api role=\(role) type=\(String(cString: class_getName(cls))) methods=\(signatures.sorted().prefix(36).joined(separator: ","))")
+    }
+
+    static func origin(_ kind: String) {
+        guard Thread.isMainThread, UserDefaults.debugLoggingEnabled,
+              sources.insert(kind).inserted else { return }
+        let frames = Thread.callStackSymbols.dropFirst(2).prefix(10).map { frame in
+            frame.split(separator: " ").dropFirst(3).joined(separator: " ")
+        }
+        MiniPlayerStartupTrace.logConnect("native_origin kind=\(kind) sinceStartMs=\(Int((ProcessInfo.processInfo.systemUptime - start) * 1000)) stack=\(frames.joined(separator: "|"))")
+    }
 
     static func supplied(_ source: AnyObject) {
         DispatchQueue.main.async { [weak source] in
@@ -1198,6 +1237,11 @@ private enum MiniPlayerLocalRoute {
         let matches = port.map { name?.caseInsensitiveCompare($0) == .orderedSame } == true
         if name?.isEmpty == false, firstOutput == nil { firstOutput = ProcessInfo.processInfo.systemUptime }
         if UserDefaults.debugLoggingEnabled {
+            describe("manager", manager)
+            describe("integration", integration)
+            describe("local", local)
+            describe("output", output)
+            describe("active", active)
             let first = firstOutput.map { Int(($0 - start) * 1000) } ?? -1
             let status = "observer=\(integration != nil) active=\(active != nil) manager=\(manager != nil) local=\(local != nil) output=\(output != nil) firstNameSinceActivationMs=\(first) matches=\(matches) remote=\(remote)"
             if status != lastStatus {
@@ -1256,23 +1300,40 @@ private final class MiniPlayerLabelEdit {
         if ownsText { second?.layer.mask = mask }
     }
 
-    // Keep Spotify's layout coordinates intact. An additive, constant offset
-    // survives the frame writes during a play/pause or a reused page.
-    func align(in bar: UIView) {
+    // Spotify can replace the complete position animation when it starts a
+    // marquee. Keep our baseline on a separate channel from that animation.
+    private var needsBaseline = false
+    private var lastBaseline = ""
+    func align(in bar: UIView, verifiedPair: Bool = false) {
         guard let label, let second, label.isDescendant(of: bar),
               second.isDescendant(of: bar) else { return }
         let top = label.convert(label.bounds, to: bar)
         let bottom = second.convert(second.bounds, to: bar)
         let spacing = bottom.minY - top.minY
-        let shifted = label.layer.animation(forKey: Self.baselineKey) != nil
-        guard abs(spacing - 18) < 0.5, abs(top.height - 18) < 0.5 else {
-            if shifted {
-                label.layer.removeAnimation(forKey: Self.baselineKey)
-            }
+        let layer = label.layer
+        let existing = layer.animation(forKey: Self.baselineKey) as? CABasicAnimation
+        // Only a verified local pair may retain its offset through empty
+        // geometry. Do not shift an already aligned native row.
+        if verifiedPair && (top.isEmpty || bottom.isEmpty) { needsBaseline = true }
+        if !top.isEmpty && !bottom.isEmpty && spacing > 7 {
+            needsBaseline = abs(spacing - 18) < 0.5 && abs(top.height - 18) < 0.5
+        }
+        if abs(top.minY - 12) < 0.5 && !top.isEmpty { needsBaseline = false }
+        guard needsBaseline else {
+            if existing != nil { layer.removeAnimation(forKey: Self.baselineKey) }
             return
         }
-        guard !shifted else { return }
-        let offset = CABasicAnimation(keyPath: "position.y")
+        guard existing == nil else { return }
+        let fullTransform = (layer.animationKeys() ?? []).contains { key in
+            guard key != Self.baselineKey else { return false }
+            return (layer.animation(forKey: key) as? CAPropertyAnimation)?.keyPath == "transform"
+        }
+        let channel = fullTransform ? "position.y" : "transform.translation.y"
+        if UserDefaults.debugLoggingEnabled && lastBaseline != channel {
+            lastBaseline = channel
+            MiniPlayerStartupTrace.logConnect("baseline channel=\(channel) modelY=\(top.minY) spacing=\(spacing) width=\(top.width)")
+        }
+        let offset = CABasicAnimation(keyPath: channel)
         offset.isAdditive = true
         offset.fromValue = NSNumber(value: 2)
         offset.toValue = NSNumber(value: 2)
@@ -1428,6 +1489,7 @@ private final class MiniPlayerStableOutput: NSObject {
     private var rowPairs: [RowPair] = []
     private var lastFrameState = ""
     private var lastGateState = ""
+    private var lastParts = ""
     private var didLogPager = false
     private var pendingCells: [UIView] = []
     private var cellEdits: [MiniPlayerLabelEdit] = []
@@ -1881,16 +1943,27 @@ private final class MiniPlayerStableOutput: NSObject {
             var stack = page.subviews
             var count = 0
             var joined = false
+            var heights: [String] = []
             while let view = stack.popLast() {
                 guard !view.isHidden, view.alpha > 0.01 else { continue }
                 if let label = view as? UILabel, let value = label.text, !value.isEmpty,
                    (label.font?.pointSize ?? 0) >= 10, Self.drawn(label, inside: page) {
                     if cellEdits.contains(where: { $0.second === label && $0.valid }) { continue }
                     count += 1
+                    if let bar {
+                        let model = label.convert(label.bounds, to: bar).minY
+                        var live = model
+                        if let drawn = label.layer.presentation(), let host = bar.layer.presentation() {
+                            live = drawn.convert(drawn.bounds, to: host).minY
+                        }
+                        let key = MiniPlayerLabelEdit.baselineKey
+                        let axis = (label.layer.animation(forKey: key) as? CAPropertyAnimation)?.keyPath ?? "none"
+                        heights.append(String(format: "%.1f/%.1f", Double(model), Double(live)) + ":\(axis):long=\(label.bounds.width > pager.bounds.width)")
+                    }
                     joined = joined || value.contains(" • ") || value.contains(" · ")
                 } else { stack.append(contentsOf: view.subviews) }
             }
-            states.append("lines=\(count),joined=\(joined)")
+            states.append("lines=\(count),joined=\(joined),model/live=\(heights.joined(separator: ","))")
         }
         let state = "moving=\(pager.isTracking || pager.isDragging || pager.isDecelerating) pages=[\(states.joined(separator: "|"))]"
         if state != lastFrameState {
@@ -1982,7 +2055,7 @@ private final class MiniPlayerStableOutput: NSObject {
         text.append(NSAttributedString(string: by, attributes: [.foregroundColor: color, .font: top.font as Any]))
         let edit = MiniPlayerLabelEdit(top, text: text, second: lower)
         if edit.valid {
-            edit.align(in: bar)
+            edit.align(in: bar, verifiedPair: known != nil)
             if laidOut && known == nil {
                 rowPairs.append(RowPair(title: name, artist: by))
                 if rowPairs.count > 4 { rowPairs.removeFirst() }
@@ -2017,6 +2090,19 @@ private final class MiniPlayerStableOutput: NSObject {
         }
     }
 
+    static var pagingBusy: Bool {
+        guard let renderer = presentation, !renderer.nativeRows,
+              renderer.renderedPort != nil, renderer.pendingRouteCheck == nil,
+              ProcessInfo.processInfo.systemUptime < renderer.rowDeadline,
+              let pager = renderer.carousel, pager.window != nil else { return false }
+        return pager.isTracking || pager.isDragging || pager.isDecelerating
+    }
+
+    static var pagingStamp: String {
+        guard let pager = presentation?.carousel else { return "noPager" }
+        return "x=\(pager.contentOffset.x) tracking=\(pager.isTracking) drag=\(pager.isDragging) inertia=\(pager.isDecelerating)"
+    }
+
     static func routeAvailable() {
         presentation?.scheduleProbe(remaining: 8)
     }
@@ -2034,7 +2120,7 @@ private final class MiniPlayerStableOutput: NSObject {
                 self.routeDidChange()
             } else if self.bar?.window != nil, UIApplication.shared.applicationState == .active,
                       self.pendingRouteCheck == nil {
-                let route = MiniPlayerLocalRoute.current(matching: port.name, refresh: true)
+                let route = MiniPlayerLocalRoute.current(matching: port.name, refresh: !Self.pagingBusy && !MiniPlayerBarDelivery.waiting)
                 guard Self.presentation === self else { return }
                 if route.remote { Self.stop(); return }
                 let name = route.name ?? port.name
@@ -2113,7 +2199,7 @@ private final class MiniPlayerStableOutput: NSObject {
         var targetImage: UIImageView?
         var targetGlyph: UILabel?
         var nativeIcon = Self.hideConnectButton
-        var interacting = false
+        var interacting = Self.pagingBusy || MiniPlayerBarDelivery.waiting
         var cells: [UIView] = []
         var stack = bar.subviews
         while let view = stack.popLast() {
@@ -2170,6 +2256,18 @@ private final class MiniPlayerStableOutput: NSObject {
             stack.append(contentsOf: view.subviews)
         }
 
+        if sample && UserDefaults.debugLoggingEnabled {
+            MiniPlayerLocalRoute.describe("captionRoot", captionRoot?.next)
+            MiniPlayerLocalRoute.describe("stateView", stateRoot)
+            MiniPlayerLocalRoute.describe("button", button)
+            MiniPlayerLocalRoute.describe("pager", carousel)
+            MiniPlayerLocalRoute.describe("cell", cells.first)
+            let state = "state=\(stateRoot != nil) caption=\(captionRoot != nil) emptySlot=\(label != nil) candidate=\(candidate != nil) aligned=\(closeToAnchor) image=\(targetImage != nil) glyph=\(targetGlyph != nil) readyIcon=\(nativeIcon) waiting=\(MiniPlayerBarDelivery.waiting)"
+            if lastParts != state {
+                lastParts = state
+                MiniPlayerStartupTrace.logConnect("native_parts \(state)")
+            }
+        }
         if let candidate, !interacting, pendingRouteCheck == nil {
             let point = candidate.convert(candidate.bounds, to: host).origin
             if captionSamples == 0 || abs(lastCaptionPoint.x - point.x) >= 0.5 ||
@@ -2520,7 +2618,13 @@ class MiniPlayerStartupRouteServiceHook: ClassHook<NSObject> {
     static let targetName = "_TtC22Connect_AggregatorImpl24ConnectAggregatorService"
 
     func provideConnectAggregatorLegacyAPI() -> AnyObject? {
+        let requested = ProcessInfo.processInfo.systemUptime
         let source = orig.provideConnectAggregatorLegacyAPI()
+        if UserDefaults.debugLoggingEnabled, requested - MiniPlayerLocalRoute.start < 8 {
+            let elapsed = Int((requested - MiniPlayerLocalRoute.start) * 1000)
+            let duration = Int((ProcessInfo.processInfo.systemUptime - requested) * 1000)
+            writeDebugLog("[MiniPlayerStartupTrace] service_request sinceStartMs=\(elapsed) durationMs=\(duration) available=\(source != nil) main=\(Thread.isMainThread)")
+        }
         if let source { MiniPlayerLocalRoute.supplied(source) }
         return source
     }
@@ -2605,38 +2709,113 @@ class MiniPlayerStartupCellV2Hook: ClassHook<UICollectionViewCell> {
     }
 }
 
+// Delay only the bar's own local UI callbacks. The aggregator continues
+// updating the audio route, playback and every other observer normally.
+private enum MiniPlayerBarDelivery {
+    private static var queue: [() -> Void] = []
+    private static var started: TimeInterval = 0
+    private static var idleSince: TimeInterval?
+    private static var generation = 0
+    private static weak var owner: NSObject?
+    private static var output: String?
+    static var waiting: Bool { !queue.isEmpty }
+
+    static func deliver(_ kind: String, to observer: NSObject, local: Bool,
+                        action: @escaping () -> Void) {
+        guard Thread.isMainThread else {
+            if UserDefaults.debugLoggingEnabled {
+                writeDebugLog("[MiniPlayerStartupTrace] bar_incoming kind=\(kind) off_main=true")
+            }
+            action()
+            return
+        }
+        if ProcessInfo.processInfo.systemUptime - MiniPlayerLocalRoute.start < 10 {
+            MiniPlayerLocalRoute.origin(kind)
+        }
+        MiniPlayerStartupTrace.logConnect("bar_incoming kind=\(kind) local=\(local) \(MiniPlayerStableOutput.pagingStamp)")
+        guard local, waiting || MiniPlayerStableOutput.pagingBusy else {
+            if waiting { release("route_change") }
+            action()
+            return
+        }
+        let port = AVAudioSession.sharedInstance().currentRoute.outputs.first?.uid
+        if waiting && (owner !== observer || port != output || queue.count >= 12) {
+            release("context_changed")
+        }
+        if !waiting {
+            started = ProcessInfo.processInfo.systemUptime
+            idleSince = nil
+            owner = observer
+            output = port
+            generation += 1
+        }
+        queue.append(action)
+        if queue.count == 1 { poll(generation) }
+    }
+
+    private static func poll(_ ticket: Int) {
+        guard ticket == generation, waiting else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - started >= 1.25 { release("deadline"); return }
+        if MiniPlayerStableOutput.pagingBusy {
+            idleSince = nil
+        } else if let idle = idleSince {
+            // Allow the native track-change notification to follow deceleration.
+            if now - idle >= 0.075 { release("settled"); return }
+        } else { idleSince = now }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(16)) { poll(ticket) }
+    }
+
+    private static func release(_ reason: String) {
+        let saved = queue
+        queue.removeAll()
+        owner = nil
+        output = nil
+        let elapsed = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+        MiniPlayerStartupTrace.logConnect("bar_delivery reason=\(reason) count=\(saved.count) wait_ms=\(elapsed) \(MiniPlayerStableOutput.pagingStamp)")
+        for action in saved { action() }
+        MiniPlayerStableOutput.routeAvailable()
+    }
+}
+
 class MiniPlayerStartupConnectIntegrationHook: ClassHook<NSObject> {
     typealias Group = MiniPlayerStableOutputHooks
     static let targetName = "_TtC23Connect_EntryPointsImpl37ConnectUINowPlayingBarIntegrationImpl"
 
     @objc(aggregator:didUpdateLocalDevice:)
     func aggregator(_ aggregator: AnyObject, didUpdateLocalDevice device: AnyObject?) {
-        orig.aggregator(aggregator, didUpdateLocalDevice: device)
-        MiniPlayerLocalRoute.registered(aggregator, observer: target)
         let observer = target
-        let hasDevice = device != nil
-        let onMain = Thread.isMainThread
-        if onMain {
-            MiniPlayerLocalRoute.receivedLocal(aggregator, observer: observer, hasDevice: hasDevice)
-        }
-        DispatchQueue.main.async {
-            if !onMain { MiniPlayerLocalRoute.receivedLocal(aggregator, observer: observer, hasDevice: hasDevice) }
-            MiniPlayerStartupTrace.logConnect("connect_local_callback")
-            MiniPlayerStableOutput.routeAvailable()
+        MiniPlayerBarDelivery.deliver("local", to: observer, local: device != nil) {
+            self.orig.aggregator(aggregator, didUpdateLocalDevice: device)
+            MiniPlayerLocalRoute.registered(aggregator, observer: observer)
+            let hasDevice = device != nil
+            let onMain = Thread.isMainThread
+            if onMain {
+                MiniPlayerLocalRoute.receivedLocal(aggregator, observer: observer, hasDevice: hasDevice)
+            }
+            DispatchQueue.main.async {
+                if !onMain { MiniPlayerLocalRoute.receivedLocal(aggregator, observer: observer, hasDevice: hasDevice) }
+                MiniPlayerStartupTrace.logConnect("connect_local_callback")
+                MiniPlayerStableOutput.routeAvailable()
+            }
         }
     }
 
     func aggregator(_ aggregator: AnyObject, didUpdateActiveConnectEntity entity: AnyObject?) {
         let received = ProcessInfo.processInfo.systemUptime
-        orig.aggregator(aggregator, didUpdateActiveConnectEntity: entity)
-        MiniPlayerLocalRoute.registered(aggregator, observer: target)
-        if Thread.isMainThread {
-            MiniPlayerStartupTrace.logConnect("connect_entity_callback entity_available=\(entity != nil) delivery_ms=\(Int((ProcessInfo.processInfo.systemUptime - received) * 1000))")
-            MiniPlayerStableOutput.activeEntityDidChange(entity)
-        } else {
-            DispatchQueue.main.async {
+        let observer = target
+        let local = Thread.isMainThread && MiniPlayerLocalRoute.flag(entity, "isSelf") == true
+        MiniPlayerBarDelivery.deliver("active", to: observer, local: local) {
+            self.orig.aggregator(aggregator, didUpdateActiveConnectEntity: entity)
+            MiniPlayerLocalRoute.registered(aggregator, observer: observer)
+            if Thread.isMainThread {
                 MiniPlayerStartupTrace.logConnect("connect_entity_callback entity_available=\(entity != nil) delivery_ms=\(Int((ProcessInfo.processInfo.systemUptime - received) * 1000))")
                 MiniPlayerStableOutput.activeEntityDidChange(entity)
+            } else {
+                DispatchQueue.main.async {
+                    MiniPlayerStartupTrace.logConnect("connect_entity_callback entity_available=\(entity != nil) delivery_ms=\(Int((ProcessInfo.processInfo.systemUptime - received) * 1000))")
+                    MiniPlayerStableOutput.activeEntityDidChange(entity)
+                }
             }
         }
     }
