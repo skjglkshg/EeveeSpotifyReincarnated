@@ -1235,6 +1235,9 @@ private final class MiniPlayerStableOutput: NSObject {
     private var marquee = StartupMarquee()
     private var captionSamples = 0
     private var lastCaptionPoint = CGPoint.zero
+    private weak var sampledCaption: UILabel?
+    private var lastCaptionTarget = CGPoint.zero
+    private var exactCaptionSamples = 0
     private var rowObserver: CFRunLoopObserver?
     private weak var carousel: UICollectionView?
     private var lastPlayback: Bool?
@@ -1468,6 +1471,8 @@ private final class MiniPlayerStableOutput: NSObject {
         rowPairs.removeAll()
         previousReady = false
         captionSamples = 0
+        exactCaptionSamples = 0
+        sampledCaption = nil
         nativeCaption = false
         nativeRows = false
         checkedIconAfterCaption = false
@@ -1832,9 +1837,17 @@ private final class MiniPlayerStableOutput: NSObject {
         let buttonRect = outputIcon.convert(outputIcon.bounds, to: host)
         let captionRect = outputName.convert(outputName.bounds, to: host)
         var candidate: UILabel?
-        var closeToAnchor = false
+        // Measure in the same host coordinate system, including the actual
+        // presented frames. A moving ancestor must not count as a match.
+        let pixel = 1 / max(1, host.traitCollection.displayScale)
+        func anchor(_ rect: CGRect) -> CGPoint {
+            CGPoint(x: rect.minX, y: rect.midY)
+        }
+        func near(_ lhs: CGPoint, _ rhs: CGPoint) -> Bool {
+            abs(lhs.x - rhs.x) <= pixel + 0.001 && abs(lhs.y - rhs.y) <= pixel + 0.001
+        }
         // Do not expose the initial, sliding Connect label (x=35 in the trace).
-        func aligned(_ item: UILabel, tolerance: CGFloat = 1) -> Bool {
+        func aligned(_ item: UILabel, tolerance: CGFloat) -> Bool {
             let rect = item.convert(item.bounds, to: host)
             guard abs(rect.minX - captionRect.minX) < tolerance, abs(rect.midY - captionRect.midY) < tolerance,
                   rect.intersects(host.bounds), Self.settled(item, in: bar) else { return false }
@@ -1886,16 +1899,13 @@ private final class MiniPlayerStableOutput: NSObject {
             if let item = view as? UILabel, !item.bounds.isEmpty,
                let stateRoot, item.isDescendant(of: stateRoot),
                item.bounds.width >= 25, item.font.pointSize >= 9 {
-                if aligned(item) { label = item }
+                if aligned(item, tolerance: pixel + 0.001) { label = item }
             }
             if let item = view as? UILabel, (captionEdit?.label !== item || captionEdit?.ownsText != true),
                (captionRoot.map { item.isDescendant(of: $0) } == true || stateRoot.map { item.isDescendant(of: $0) } == true),
                let text = item.text, text.localizedCaseInsensitiveContains(port.name),
                !item.bounds.isEmpty, Self.settled(item, in: bar) {
-                if aligned(item, tolerance: 6) {
-                    candidate = item
-                    closeToAnchor = aligned(item)
-                }
+                if aligned(item, tolerance: 6) { candidate = item }
             }
             if !Self.hideConnectButton, let button, view.isDescendant(of: button),
                view is UIImageView || view is UILabel {
@@ -1918,17 +1928,43 @@ private final class MiniPlayerStableOutput: NSObject {
             stack.append(contentsOf: view.subviews)
         }
 
-        if let candidate, !interacting, pendingRouteCheck == nil {
-            let point = candidate.convert(candidate.bounds, to: host).origin
-            if captionSamples == 0 || abs(lastCaptionPoint.x - point.x) >= 0.5 ||
-                abs(lastCaptionPoint.y - point.y) >= 0.5 {
+        if !nativeCaption, let candidate, !interacting, pendingRouteCheck == nil {
+            let point = anchor(candidate.convert(candidate.bounds, to: host))
+            let target = anchor(captionRect)
+            if sampledCaption !== candidate || !near(lastCaptionPoint, point) ||
+                !near(lastCaptionTarget, target) {
+                sampledCaption = candidate
                 lastCaptionPoint = point
+                lastCaptionTarget = target
                 captionSamples = 0
+                exactCaptionSamples = 0
             }
-            if sample { captionSamples += 1 }
-            deviceReady = captionSamples >= (closeToAnchor ? 2 : 4)
+            var matched = near(point, target)
+            if let liveHost = host.layer.presentation(),
+               let liveName = candidate.layer.presentation(),
+               let liveFallback = outputName.layer.presentation() {
+                let shown = anchor(liveName.convert(liveName.bounds, to: liveHost))
+                let old = anchor(liveFallback.convert(liveFallback.bounds, to: liveHost))
+                matched = matched && near(shown, old) && near(shown, point) && near(old, target)
+            } else {
+                matched = false
+            }
+            if !matched { exactCaptionSamples = 0 }
+            if sample {
+                captionSamples += 1
+                if matched { exactCaptionSamples += 1 }
+            }
+            // Bound the wait on genuinely different native typography. Never
+            // hold a temporary label indefinitely just to match a fraction of a point.
+            let expired = rowDeadline > 0 && ProcessInfo.processInfo.systemUptime >= rowDeadline
+            deviceReady = exactCaptionSamples >= 2 || (expired && captionSamples >= 4)
+            if deviceReady {
+                MiniPlayerStartupTrace.logConnect("caption_commit dx=\(point.x - target.x) dy=\(point.y - target.y) pixelMatch=\(exactCaptionSamples >= 2)")
+            }
         } else {
+            sampledCaption = nil
             captionSamples = 0
+            exactCaptionSamples = 0
         }
         // Make the text handoff independent of the button's fade. Never hide
         // the information controller or any of its paging/gesture ancestors.
@@ -2314,11 +2350,11 @@ private enum MiniPlayerBarDelivery {
     private static func poll(_ ticket: Int) {
         guard ticket == generation, waiting else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        if now - started >= 1.25 { release("deadline"); return }
+        // An elapsed deadline must not flush UI changes into a live swipe.
+        // pagingBusy itself expires with the bounded startup row watcher.
         if MiniPlayerStableOutput.pagingBusy {
             idleSince = nil
         } else if let idle = idleSince {
-            // Allow the native track-change notification to follow deceleration.
             if now - idle >= 0.075 { release("settled"); return }
         } else { idleSince = now }
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(16)) { poll(ticket) }
@@ -2339,6 +2375,21 @@ private enum MiniPlayerBarDelivery {
 class MiniPlayerStartupConnectIntegrationHook: ClassHook<NSObject> {
     typealias Group = MiniPlayerStableOutputHooks
     static let targetName = "_TtC23Connect_EntryPointsImpl37ConnectUINowPlayingBarIntegrationImpl"
+
+    // The bar also receives list updates independently of the active and
+    // local device callbacks. Keep their order during startup paging.
+    @objc(aggregator:didUpdateConnectEntities:)
+    func aggregator(_ aggregator: AnyObject, didUpdateConnectEntities entities: AnyObject?) {
+        guard Thread.isMainThread,
+              MiniPlayerBarDelivery.waiting || MiniPlayerStableOutput.pagingBusy else {
+            orig.aggregator(aggregator, didUpdateConnectEntities: entities)
+            return
+        }
+        let observer = target
+        MiniPlayerBarDelivery.deliver("list", to: observer, local: true) {
+            self.orig.aggregator(aggregator, didUpdateConnectEntities: entities)
+        }
+    }
 
     @objc(aggregator:didUpdateLocalDevice:)
     func aggregator(_ aggregator: AnyObject, didUpdateLocalDevice device: AnyObject?) {
