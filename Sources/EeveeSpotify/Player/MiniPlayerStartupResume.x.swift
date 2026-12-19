@@ -800,7 +800,7 @@ private enum MiniPlayerStartupTrace {
     static func start() {
         guard UserDefaults.debugLoggingEnabled else { return }
         startedAt = ProcessInfo.processInfo.systemUptime
-        writeDebugLog("[MiniPlayerStartupTrace] connect_timeline version=11")
+        writeDebugLog("[MiniPlayerStartupTrace] connect_timeline version=12")
     }
 
     fileprivate static func logConnect(_ event: @autoclosure () -> String) {
@@ -1510,8 +1510,8 @@ private final class MiniPlayerStableOutput: NSObject {
         }.withRenderingMode(.alwaysTemplate)
     }
 
-    // Reuse only the timing of a matching horizontal title animation. Let
-    // Spotify supply the path, clipping, speed and repeat behavior.
+    // Keep the native motion and its edge fades on one timeline across
+    // replacement cells. Spotify still owns the path, colors and pauses.
     private final class StartupMarquee {
         private weak var previous: UILabel?
         private var title = ""
@@ -1529,6 +1529,64 @@ private final class MiniPlayerStableOutput: NSObject {
             return key
         }
 
+        private static func isEdgeAnimation(_ animation: CAAnimation, inMask: Bool) -> Bool {
+            guard animation.delegate == nil else { return false }
+            if let group = animation as? CAAnimationGroup {
+                guard let parts = group.animations, !parts.isEmpty else { return false }
+                return parts.allSatisfy { isEdgeAnimation($0, inMask: inMask) }
+            }
+            guard let path = (animation as? CAPropertyAnimation)?.keyPath else { return false }
+            switch path {
+            case "colors", "locations", "startPoint", "endPoint", "opacity": return true
+            case "position.x", "position", "bounds", "bounds.origin.x", "transform.translation.x":
+                return inMask
+            default: return false
+            }
+        }
+
+        // Only visit the title's own clipping chain. Never retime the cell's
+        // paging layer, the device row, the artwork or the glass background.
+        private func syncEdges(of label: UILabel, in cell: UIView, from origin: CFTimeInterval) -> Int {
+            var count = 0
+            var candidates = 0
+            func sync(_ layer: CALayer, inMask: Bool) {
+                guard layer.speed == 1 else { return }
+                for key in layer.animationKeys() ?? [] {
+                    guard let fade = layer.animation(forKey: key), fade.speed == 1,
+                          Self.isEdgeAnimation(fade, inMask: inMask) else { continue }
+                    candidates += 1
+                    guard abs(fade.duration - duration) < 0.01 else { continue }
+                    // A zero beginTime means "at commit". Keep any small native
+                    // offset; an already synchronized mask must not move twice.
+                    let began = fade.beginTime == 0 ? origin : layer.convertTime(fade.beginTime, to: nil)
+                    guard abs(began - origin) < 0.1, abs(began - origin) < abs(began - start),
+                          let copy = fade.copy() as? CAAnimation else { continue }
+                    let adjusted = layer.convertTime(start + (began - origin), from: nil)
+                    guard adjusted.isFinite else { continue }
+                    copy.beginTime = adjusted
+                    layer.add(copy, forKey: key)
+                    count += 1
+                }
+            }
+            var node: CALayer? = label.layer
+            while let owner = node {
+                if let mask = owner.mask {
+                    sync(mask, inMask: true)
+                    for edge in mask.sublayers ?? [] { sync(edge, inMask: true) }
+                }
+                if owner === cell.layer { break }
+                for case let edge as CAGradientLayer in owner.sublayers ?? []
+                    where abs(edge.endPoint.x - edge.startPoint.x) > 0.5 {
+                    sync(edge, inMask: false)
+                }
+                node = owner.superlayer
+            }
+            if count == 0 {
+                MiniPlayerStartupTrace.logConnect("marquee_edge_unmatched candidates=\(candidates) period=\(duration)")
+            }
+            return count
+        }
+
         func observe(cell: UIView, bar: UIView, carousel: UICollectionView) {
             guard !carousel.bounds.isEmpty, !cell.isHidden,
                   abs(cell.convert(cell.bounds, to: carousel).midX - carousel.bounds.midX) < 1,
@@ -1537,12 +1595,13 @@ private final class MiniPlayerStableOutput: NSObject {
                       $0.convert($0.bounds, to: bar).intersects(bar.bounds)
                   }), previous !== label, let value = label.text, !value.isEmpty else { return }
             let layer = label.layer
-            let normalized = value.replacingOccurrences(of: "·", with: "•")
             for key in layer.animationKeys() ?? [] {
                 guard let animation = layer.animation(forKey: key), animation.duration > 0.5,
                       animation.speed == 1, let motionPath = motion(animation) else { continue }
+                let normalized = value.replacingOccurrences(of: "·", with: "•")
                 let now = CACurrentMediaTime()
                 let current = animation.beginTime == 0 ? now : layer.convertTime(animation.beginTime, to: nil)
+                guard current.isFinite, animation.duration.isFinite else { continue }
                 let matches = normalized == title && motionPath == path &&
                     abs(width - label.bounds.width) < 1 && abs(duration - animation.duration) < 0.01
                 previous = label
@@ -1557,7 +1616,24 @@ private final class MiniPlayerStableOutput: NSObject {
                 }
                 copy.beginTime = layer.convertTime(start, from: nil)
                 layer.add(copy, forKey: key)
-                MiniPlayerStartupTrace.logConnect("marquee_phase_restored")
+                let edges = syncEdges(of: label, in: cell, from: current)
+                MiniPlayerStartupTrace.logConnect("marquee_phase_restored edges=\(edges) shift_ms=\((current - start) * 1000)")
+                // A mask can be attached at the end of layout. Retry once,
+                // only for the same animation on the still-centred page.
+                if edges == 0 {
+                    let restored = start
+                    DispatchQueue.main.async { [weak self, weak cell, weak label, weak carousel] in
+                        guard let self, self.start == restored, let label, self.previous === label,
+                              label.text == value, let cell, let carousel, cell.window != nil,
+                              label.isDescendant(of: cell), cell.isDescendant(of: carousel),
+                              !carousel.isTracking, !carousel.isDragging, !carousel.isDecelerating,
+                              abs(cell.convert(cell.bounds, to: carousel).midX - carousel.bounds.midX) < 1,
+                              let live = label.layer.animation(forKey: key),
+                              abs(label.layer.convertTime(live.beginTime, to: nil) - restored) < 0.01 else { return }
+                        let late = self.syncEdges(of: label, in: cell, from: current)
+                        MiniPlayerStartupTrace.logConnect("marquee_edge_retry edges=\(late)")
+                    }
+                }
                 return
             }
         }
@@ -1565,13 +1641,15 @@ private final class MiniPlayerStableOutput: NSObject {
 
     // Catch updates without cell layout, including play/pause, before drawing.
     private func watchRows() {
-        guard Self.presentation === self, !nativeRows, rowObserver == nil, stopUpdates == nil else { return }
+        guard Self.presentation === self, !nativeRows else { return }
         rowDeadline = ProcessInfo.processInfo.systemUptime + 8
+        guard rowObserver == nil, stopUpdates == nil else { return }
         if #available(iOS 18.0, *), let bar {
             let link = UIUpdateLink(view: bar)
             link.addAction(to: .beforeCATransactionCommit) { [weak self] link, _ in
-                guard let self, self.bar != nil, ProcessInfo.processInfo.systemUptime < self.rowDeadline else {
-                    link.isEnabled = false
+                guard let self else { link.isEnabled = false; return }
+                guard self.bar != nil, ProcessInfo.processInfo.systemUptime < self.rowDeadline else {
+                    self.endRowWatch()
                     return
                 }
                 self.checkRows()
@@ -2107,6 +2185,7 @@ private final class MiniPlayerStableOutput: NSObject {
     }
 
     private func restoreMasks(where shouldRestore: (UIView) -> Bool) {
+        guard !maskedViews.isEmpty else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         maskedViews.removeAll { entry in
